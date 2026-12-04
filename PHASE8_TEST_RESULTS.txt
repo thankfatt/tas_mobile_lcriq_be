@@ -1,0 +1,68 @@
+PHASE 8 - FINAL TEST RESULTS
+============================
+
+Environment
+-----------
+Python: 3.13.5
+pytest: 9.0.2
+OS used for execution: Linux
+
+Automated tests (run as four independent pytest invocations)
+------------------------------------------------------------
+Unit tests:        51 passed
+Integration tests: 44 passed
+API tests:         30 passed
+System tests:       5 passed
+TOTAL:            130 passed
+
+Additional checks
+-----------------
+python -m compileall -q .                         PASS
+python lcp_reader.py --help                       PASS
+python lcp_console.py --help                      PASS
+python scripts/run_tests.py --help                PASS
+
+Runtime smoke tests with Fake LCR.iQ TCP/LCP Simulator
+------------------------------------------------------
+Simulator TCP: 127.0.0.1:16500
+FastAPI HTTP:  127.0.0.1:16501
+
+1. Start Fake LCR.iQ TCP server                     PASS
+2. Run lcp_console.py and send payload 0x28         PASS
+3. Receive LCP response validated by LCPClient      PASS
+4. Run lcp_reader.py / Uvicorn                      PASS
+5. GET /health                                      PASS
+6. POST /api/connect                                PASS
+7. GET /api/status with device snapshot             PASS
+8. POST /api/disconnect                             PASS
+9. Graceful process cleanup                         PASS
+
+Legacy source preservation
+--------------------------
+legacy/lcp_console_original.py matches /mnt/data/lcp_console.py byte-for-byte.
+legacy/lcp_reader_original.py matches /mnt/data/lcp_reader.py byte-for-byte.
+
+Important runner note
+---------------------
+A previous sequential shell runner invocation timed out while entering the API
+suite, even though the API suite passes when invoked independently. Therefore,
+the 129 PASS total is the sum of four completed independent pytest invocations,
+not a single successful monolithic pytest run or an end-to-end runner execution.
+The run_tests.py runner now has a per-group timeout guard, but that guarded
+runner was not counted as passing in this report.
+
+Not tested
+----------
+- Windows execution (commands and PowerShell scripts are provided, but tests ran on Linux).
+- Physical LCR.iQ device and its installed firmware.
+- Real printer, pump, valve, relay and hardware response during power loss.
+- ReactJS source-level compatibility; no frontend source was supplied for this final review.
+
+
+Phase 8.1 additions
+-------------------
+- Added read-only LCR.iQ field parameter discovery service for message 0x7A.
+- Added GET /api/device/field-parameters endpoint.
+- Added unit coverage for variable block discovery (no fixed field count).
+- Added docs/SCREEN_FIELD_MAPPING.md.
+- Fake Simulator does not implement 0x7A; hardware/firmware validation remains pending.

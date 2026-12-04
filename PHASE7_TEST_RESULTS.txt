@@ -1,0 +1,53 @@
+PHASE 7 – AUTOMATED TEST RESULTS
+================================
+
+Environment
+-----------
+Python:       3.13.5
+pytest:       9.0.2
+pytest-cov:   7.0.0
+coverage:     7.13.3
+Platform:     Linux
+Device:       Fake LCR.iQ TCP/LCP Simulator
+
+Executed test groups (separate pytest processes)
+------------------------------------------------
+Command: python -m pytest tests/unit -q
+Result:  32 passed
+
+Command: python -m pytest tests/integration -q
+Result:  44 passed
+
+Command: python -m pytest tests/api -q
+Result:  30 passed
+
+Command: python -m pytest tests/system -q
+Result:  5 passed
+
+TOTAL:   111 passed, 0 failed across the four test groups.
+
+Coverage
+--------
+Combined line coverage for lcp/, services/, api/, simulator/: 86%
+Statements: 2,406
+Missed:     338
+Covered:    2,068
+See PHASE7_COVERAGE.txt for per-file detail.
+
+Additional checks
+-----------------
+Python compileall: PASS
+Simulator shutdown regression tests: PASS (included in 44 integration tests)
+System end-to-end tests: PASS (5 tests)
+Physical LCR.iQ device test: NOT PERFORMED
+Windows PowerShell runner: CREATED, NOT EXECUTED ON WINDOWS
+
+Important execution note
+------------------------
+A monolithic `python -m pytest` run in one process stalled in this execution
+environment after roughly 60 tests. A sequential Bash runner attempt also
+stalled after unit and integration had passed when it reached the API group.
+The API group itself completed successfully when invoked separately. All four
+listed group results were obtained from separate completed pytest invocations,
+and coverage was accumulated with pytest-cov --cov-append. Do not interpret
+this as a successful monolithic run or a successful end-to-end runner script.
