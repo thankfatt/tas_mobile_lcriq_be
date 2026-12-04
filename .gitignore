@@ -1,0 +1,16 @@
+.venv/
+__pycache__/
+.pytest_cache/
+*.py[cod]
+*.tmp
+logs/
+data/
+.env
+!.env.example
+
+.coverage*
+htmlcov/
+.simulator_state.json
+lcr_logs.sqlite3
+lcr_logs.sqlite3-shm
+lcr_logs.sqlite3-wal

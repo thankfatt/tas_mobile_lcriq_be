@@ -1,0 +1,7 @@
+# Phase 5 Implementation Status
+
+The current workspace already contains the existing FastAPI application (`api/app.py`), centralized configuration (`api/config.py`), request-scoped DeviceRuntime sessions (`api/runtime.py`), CLI startup (`python -m api`), and service-backed API routes. These are CODE_VERIFIED as present in the project. Historical `PHASE5_REPORT.md` and `README_PHASE5.md` describe an older architecture including simulator and background monitoring. Those historical elements conflict with the current required session-per-request architecture and were not reintroduced.
+
+No distinct, unimplemented Phase 5 feature specification was found in this workspace beyond the existing FastAPI/API layer. The current API routes are registered in the existing app; OpenAPI generation reports 35 paths, including the gated transaction-oldest endpoint. Therefore no duplicate/speculative Phase 5 feature was added. The original `PHASE5_REPORT.md` and `README_PHASE5.md` are marked as historical because they contain simulator/worker examples incompatible with the current architecture. Hardware execution remains NOT DEVICE VERIFIED; no device connection was attempted for this task.
+
+Validation performed: import/OpenAPI check passed (`35` paths; transaction route present; feature flag default false); `python -m pytest tests/unit -q` and `python -m pytest -q` each reported 105 passed; `python -m compileall -q api services lcp tests` passed. These are mock/unit checks, not hardware verification.
