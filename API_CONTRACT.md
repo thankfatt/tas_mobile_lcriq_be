@@ -14,7 +14,7 @@ The CLI writes settings into the process environment once; `ApiSettings` is the 
 
 ## Dashboard endpoint
 
-`GET /api/v1/dashboard` opens one request-scoped LCP session and returns the showcase response groups `device`, `status`, `measurements`, `delivery`, and `meta`. The older `/api/v1/device/snapshot` path remains as a hidden compatibility alias. The standalone `GET /api/delivery/status` route has been removed; delivery status remains in the dashboard response and delivery details API.
+`GET /api/v1/dashboard` opens one request-scoped LCP session and returns the showcase response groups `device`, `status`, `measurements`, `delivery`, and `meta`. `delivery.latest_transaction` contains the device's last delivery details when available (sale number, product number, start/end time, gross and net quantity). It uses the existing read-only transaction service and is `null` when the device cannot provide those fields. The older `/api/v1/device/snapshot` path remains as a hidden compatibility alias. The standalone `GET /api/delivery/status` route has been removed; delivery status remains in the dashboard response and delivery details API.
 
 Success envelope:
 
@@ -22,15 +22,23 @@ Success envelope:
 {
   "success": true,
   "data": {
-    "identity": {},
-    "firmware": {},
-    "machine_status": {"raw": {}, "decoded": {}},
-    "measurements": {},
-    "delivery_status": {"raw": {}, "decoded": {}}
+    "device": {"identity": {}, "firmware": {}},
+    "status": {"connection_state": "DISCONNECTED", "machine_status": {}, "operational_state": null, "data_quality": "GOOD", "stale": false},
+    "measurements": {
+      "gross_quantity": {"value": null, "unit": null, "status": "UNKNOWN"},
+      "net_quantity": {"value": null, "unit": null, "status": "UNKNOWN"},
+      "flow_rate": {"value": null, "unit": null, "status": "UNKNOWN"},
+      "temperature": {"value": null, "unit": null, "status": "UNKNOWN"},
+      "preset": {"type": null, "value": null, "gross_value": null, "net_value": null, "unit": null, "status": "UNKNOWN"},
+      "current_product": {
+        "product_number": {"value": null, "rawValue": null, "status": "UNKNOWN"},
+        "product_type": {"value": null, "displayValue": null, "rawValue": null, "status": "UNAVAILABLE", "sourceField": 94, "dataType": "LIST", "listNumber": 2}
+      }
+    },
+    "delivery": {"delivery_status": {}, "latest_transaction": null}
   },
   "meta": {
     "timestamp": "ISO-8601 timestamp with timezone",
-    "data_quality": "GOOD or PARTIAL",
     "warnings": []
   }
 }
@@ -59,6 +67,8 @@ See [`docs/API_INVENTORY.md`](docs/API_INVENTORY.md) for the original LCP/legacy
 ## Measurement session capture
 
 Phase 9 sessions keep `capture_status` (`NOT_CAPTURED`, `CAPTURING`, `CAPTURED`, `FAILED`). Each session permits exactly one capture attempt. The API claims it with a conditional database update and commits before opening the request-scoped LCP session. A failed attempt is final. A unique database constraint allows no more than one snapshot per session; the ORM relationship is one-to-one. Completion requires an in-progress session, `CAPTURED`, and its snapshot. Read the snapshot with `GET /api/v1/measurements/sessions/{id}/snapshot`; no snapshot list route is provided.
+
+Sessions also have optional TAS planning fields: `preset` (up to 80 characters), `target_quantity` (nonnegative decimal, up to 6 fractional digits), and `target_quantity_unit` (up to 50 characters). Include them when creating a session, or update them with `PATCH /api/v1/measurements/sessions/{id}`. Updates are allowed only for an in-progress session before capture, and only by ADMIN or the owning OPERATOR. They are database-only values and do not issue LCP preset or control commands. Apply migration `20261207_0002` with `alembic upgrade head`.
 
 ### Read endpoint examples
 

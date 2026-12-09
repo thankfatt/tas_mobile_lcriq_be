@@ -11,7 +11,11 @@ from typing import Any, Iterator
 from lcp.exceptions import CommandNotSupportedError
 from lcp.client import LCPClient
 from services.exceptions import DeviceAccessTimeoutError
+from services.constants import DEL_CODE_GROSS_PRESET, DEL_CODE_NET_PRESET
+from services.delivery_details_service import DeliveryDetailsService
 from services.integration import LCRIntegrationServices
+from services.measurement_service import QUANTITY_UNITS
+from services.status_service import decode_machine_status
 
 from .config import ApiSettings
 from .readable import readable_data
@@ -137,14 +141,67 @@ class DeviceRuntime:
         measurements = services.device.get_measurements()
         delivery_status = measurements.get("delivery_status")
         warnings = list(measurements.get("measurement_warnings", []))
+        operational_state = None
+        if machine_status is not None:
+            decoded_status = decode_machine_status(machine_status)
+            operational_state = decoded_status.get("machine_state", {}).get("value")
+        preset_summary = None
+        current_product = None
+        try:
+            details = DeliveryDetailsService(services.device).read()["fields"]
+            current_product = {
+                "product_number": details.get("product_number"),
+                "product_type": details.get("product_type"),
+            }
+        except Exception:
+            details = {}
+            warnings.append({
+                "code": "PRESET_OR_PRODUCT_UNAVAILABLE",
+                "message": "Không đọc được preset hoặc mã sản phẩm hiện tại từ thiết bị.",
+            })
+        quantity_unit = None
+        try:
+            unit_raw = services.device.get_field(38).raw
+            quantity_unit = QUANTITY_UNITS.get(unit_raw[0]) if len(unit_raw) == 1 else None
+        except Exception:
+            warnings.append({
+                "code": "QUANTITY_UNIT_UNAVAILABLE",
+                "message": "Không xác định được đơn vị thể tích từ thiết bị.",
+            })
+        if details:
+            code = delivery_status.delivery_code if delivery_status is not None else None
+            gross_active = bool(code is not None and code & DEL_CODE_GROSS_PRESET)
+            net_active = bool(code is not None and code & DEL_CODE_NET_PRESET)
+            selected_preset = "gross_preset" if gross_active and not net_active else "net_preset" if net_active and not gross_active else None
+            preset_field = details.get(selected_preset) if selected_preset else None
+            preset_summary = {
+                "type": "GROSS" if selected_preset == "gross_preset" else "NET" if selected_preset == "net_preset" else None,
+                "value": preset_field.get("value") if preset_field else None,
+                "gross_value": (details.get("gross_preset") or {}).get("value"),
+                "net_value": (details.get("net_preset") or {}).get("value"),
+                "unit": quantity_unit,
+                "status": "OK" if preset_field and preset_field.get("status") == "OK" and quantity_unit else "UNKNOWN",
+            }
+        try:
+            latest_transaction = services.transactions.get_last_delivery_details()
+        except Exception:
+            latest_transaction = None
+            warnings.append({
+                "code": "LATEST_TRANSACTION_UNAVAILABLE",
+                "message": "Không đọc được thông tin transaction gần nhất từ thiết bị.",
+            })
         if machine_status_warning:
             warnings.append({"code": "MACHINE_STATUS_UNSUPPORTED", "message": machine_status_warning})
         return {
             "identity": identity,
             "firmware": version,
             "machine_status": machine_status,
+            "operational_state": operational_state,
             "measurements": measurements,
+            "preset_summary": preset_summary,
+            "current_product": current_product,
             "delivery_status": delivery_status,
+            "latest_transaction": latest_transaction,
             "warnings": warnings,
             "diagnostics": services.client.get_exchanges(diagnostic_start),
         }

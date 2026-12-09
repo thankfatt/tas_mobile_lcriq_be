@@ -16,7 +16,7 @@ from security.jwt import AuthUser, get_current_user, hash_password, require_role
 from database.connection import database_health_check
 from entities import Device, Driver, MeasurementNote, MeasurementSession, MeasurementSnapshot, User, Vehicle
 from repositories.measurement_repository import claim_capture, get_snapshot
-from schemas.entities import DeviceCreate, DriverCreate, NoteCreate, SessionCreate, UserCreate, VehicleCreate
+from schemas.entities import DeviceCreate, DriverCreate, NoteCreate, SessionCreate, SessionPlanUpdate, UserCreate, VehicleCreate
 from services.measurement_session_service import measurement_session_service
 from services.master_data_service import master_data_service
 
@@ -164,6 +164,25 @@ def read_session(session_id: int, request: Request, principal: AuthUser = Depend
     db = _db(request)
     try:
         return _json(_session_access(db, session_id, principal))
+    finally:
+        db.close()
+
+
+@router.patch("/measurements/sessions/{session_id}", tags=["Measurement Operations"])
+def update_session_plan(session_id: int, payload: SessionPlanUpdate, request: Request, principal: AuthUser = Depends(get_current_user)):
+    fields = payload.model_dump(exclude_unset=True)
+    if not fields:
+        raise HTTPException(422, "Cần gửi ít nhất một trường kế hoạch phiên đo")
+    db = _db(request)
+    try:
+        session = _session_access(db, session_id, principal)
+        if session.status != "IN_PROGRESS" or session.capture_status != "NOT_CAPTURED":
+            raise HTTPException(409, "Chỉ có thể cập nhật kế hoạch khi session đang thực hiện và chưa capture")
+        for field, value in fields.items():
+            setattr(session, field, value)
+        _commit(db)
+        db.refresh(session)
+        return _json(session)
     finally:
         db.close()
 

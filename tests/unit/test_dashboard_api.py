@@ -51,10 +51,11 @@ def test_dashboard_showcase_has_requested_groups_and_values():
     assert body["data"]["device"]["identity"]["product_name"] == "LCR.iQ"
     assert body["data"]["status"] == {
         "connection_state": "DISCONNECTED", "machine_status": {"return_code": 0},
-        "data_quality": "GOOD", "stale": False,
+        "operational_state": None, "data_quality": "GOOD", "stale": False,
     }
     assert body["data"]["measurements"]["gross_quantity"]["value"] == 100.25
     assert body["data"]["delivery"]["delivery_status"]["delivery_code"] == 2
+    assert body["data"]["delivery"]["latest_transaction"] is None
     assert body["meta"]["timestamp"].endswith("+07:00")
     assert body["meta"]["warnings"] == []
     assert runtime.published is True

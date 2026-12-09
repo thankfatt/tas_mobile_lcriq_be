@@ -9,6 +9,7 @@ LCP `Get Field Data` is Message `0x20` (Revision L printed p. 13, PDF index 13);
 | Screen Field | LCP Field | Message ID | Data Type | Width | Decoding | Source Page | Evidence Status |
 |---|---|---:|---|---|---|---|---|
 | Product Number | 0 `ProductNumber_DL` | 0x20 | LIST+0 | 1 byte | Raw 0..15 explicitly map to displayed product numbers 1..16 (LCP List 0, p. 41). Out-of-range values preserve raw and display UNKNOWN. | LCP pp. 26, 41 / PDF 26, 41; Manual p. 86 / PDF 88 | DOCUMENTED |
+| Product Type | 94 `ProductType_WM` | 0x20 | LIST+2 | 1 byte unsigned | Decode with List 2: 0 Ammonia, 1 Aviation Fuel, 2 Distillate, 3 Gasoline, 4 Methanol, 5 LPG, 6 Lubricating Oil, 7 No Product Type Associated. Preserve raw code; unknown codes remain `Unknown Product Type`. This identifies fuel/product classification, not Product Number. | LCP p. 28 / PDF 28; List 2 p. 41 / PDF 41 | DOCUMENTED; newly read, not device-verified |
 | Gross Preset | 5 `GrossPreset_PL` | 0x20 | VOLUME | 4 bytes signed | Apply Field 39 decimal places; current delivery gross preset. | LCP p. 26 / PDF 26; Manual p. 86 / PDF 88 | DOCUMENTED |
 | Net Preset | 6 `NetPreset_PL` | 0x20 | VOLUME | 4 bytes signed | Apply Field 39; current delivery net preset. | LCP p. 26 / PDF 26; Manual p. 86 / PDF 88 | DOCUMENTED |
 | Preset Type | 27 `PresetType_DL` | 0x20 | LIST+7 | 1 byte | Exact raw map: 0 Clear, 1 Multiple, 2 Retain, 3 Inventory, 4 Required. Applies when Field 5 or 6 is nonzero. Do not use List 1. | LCP p. 28 / PDF 28 and p. 42 / PDF 42; Manual p. 86 / PDF 88 | DOCUMENTED |

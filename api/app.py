@@ -357,11 +357,17 @@ const button=document.getElementById('refresh');async function refresh(){button.
                 "status": {
                     "connection_state": runtime_status.get("connection_state", "DISCONNECTED"),
                     "machine_status": machine or {},
+                    "operational_state": snapshot.get("operational_state"),
                     "data_quality": quality,
                     "stale": False,
                 },
-                "measurements": measurements,
-                "delivery": {"delivery_status": delivery_status or {}},
+                "measurements": {
+                    **measurements,
+                    "preset": to_primitive(snapshot.get("preset_summary")),
+                    "current_product": to_primitive(snapshot.get("current_product")),
+                },
+                "delivery": {"delivery_status": delivery_status or {},
+                              "latest_transaction": to_primitive(snapshot.get("latest_transaction"))},
             },
             "meta": {
                 "timestamp": datetime.now(timezone(timedelta(hours=7))).isoformat(),

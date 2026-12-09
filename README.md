@@ -176,7 +176,7 @@ Run the initial schema migration and inspect the current revision with:
 
 Users, drivers, vehicles, devices and measurement sessions are available under `/api/v1`. Master records use list/create/get/patch/status endpoints; list routes support `skip`, `limit` and `is_active`. User creation accepts a password and stores only a PBKDF2-SHA256 hash. Device records are inventory metadata; the active LCP runtime continues to use the existing `LCR_*` settings.
 
-A measurement session has one capture attempt. Capture atomically claims `NOT_CAPTURED → CAPTURING`, commits before reading the device, closes the request-scoped LCP session before snapshot persistence, then ends in `CAPTURED` or final `FAILED`. A unique `measurement_snapshots.session_id` constraint enforces at most one snapshot. Retry after failure returns HTTP 409. Complete requires `CAPTURED` and its snapshot. Read it at `GET /api/v1/measurements/sessions/{id}/snapshot`; there is no snapshot-list endpoint.
+A measurement session has one capture attempt. Capture atomically claims `NOT_CAPTURED → CAPTURING`, commits before reading the device, closes the request-scoped LCP session before snapshot persistence, then ends in `CAPTURED` or final `FAILED`. A unique `measurement_snapshots.session_id` constraint enforces at most one snapshot. Retry after failure returns HTTP 409. Complete requires `CAPTURED` and its snapshot. Read it at `GET /api/v1/measurements/sessions/{id}/snapshot`; there is no snapshot-list endpoint. Sessions store optional TAS plan fields `preset`, `target_quantity`, and `target_quantity_unit`; they are set on `POST /api/v1/measurements/sessions` or updated with `PATCH /api/v1/measurements/sessions/{id}` while the session is `IN_PROGRESS` and `NOT_CAPTURED`. These fields are TAS-only and do not send LCP control commands. Apply the schema update with `alembic upgrade head`.
 
 | Method | Endpoint | Mục đích |
 |---|---|---|
@@ -283,3 +283,15 @@ Historical test/hardware results in older phase documents apply to those runs on
 - Chưa có Authentication/Authorization; cần bổ sung trước khi expose API ra mạng không tin cậy.
 - Cần frontend source để nghiệm thu trực tiếp toàn bộ request/response contract và đơn vị preset.
 - Không tự động retry command có kết quả UNKNOWN; người vận hành cần đọc lại trạng thái trước khi quyết định.
+
+## 14. React frontend
+
+Frontend được tách trong thư mục `frontend/`, dùng React + Vite và gọi backend qua HTTP API. Chạy backend ở terminal thứ nhất, sau đó chạy giao diện ở terminal thứ hai:
+
+```powershell
+cd frontend
+npm install
+npm run dev
+```
+
+Mở `http://localhost:5173`. Frontend mặc định gọi backend tại `http://127.0.0.1:5002`; có thể đổi địa chỉ trong `frontend/.env.local` theo mẫu `frontend/.env.example`. Đăng nhập bằng tài khoản backend. Sau đăng nhập, frontend gửi JWT và tải `GET /api/v1/dashboard`; nút **Cập nhật** đọc lại dashboard theo yêu cầu.

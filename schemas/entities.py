@@ -42,6 +42,15 @@ class SessionCreate(BaseModel):
     driver_id: int
     vehicle_id: int
     device_id: int
+    preset: str | None = Field(default=None, max_length=80)
+    target_quantity: Decimal | None = Field(default=None, ge=0, max_digits=18, decimal_places=6)
+    target_quantity_unit: str | None = Field(default=None, max_length=50)
+
+
+class SessionPlanUpdate(BaseModel):
+    preset: str | None = Field(default=None, max_length=80)
+    target_quantity: Decimal | None = Field(default=None, ge=0, max_digits=18, decimal_places=6)
+    target_quantity_unit: str | None = Field(default=None, max_length=50)
 
 
 class NoteCreate(BaseModel):
