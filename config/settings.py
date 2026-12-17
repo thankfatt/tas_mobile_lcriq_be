@@ -25,7 +25,10 @@ class ApiSettings:
     device_access_timeout_seconds: float = 10.0
     api_host: str = "127.0.0.1"
     api_port: int = 5001
-    cors_origins: tuple[str, ...] = ("http://localhost:5173",)
+    cors_origins: tuple[str, ...] = (
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+    )
     stale_after_seconds: float = 5.0
     enable_transaction_record_read: bool = False
     jwt_secret_key: str = field(default_factory=lambda: secrets.token_urlsafe(48))
@@ -39,7 +42,10 @@ class ApiSettings:
             LCR_HOST=192.168.1.100
             LCR_PORT=10000
         """
-        origins = os.getenv("CORS_ORIGINS", "http://localhost:5173")
+        origins = os.getenv(
+            "CORS_ORIGINS",
+            "http://localhost:5173,http://127.0.0.1:5173",
+        )
         return cls(
             device_host=os.getenv("LCR_HOST", "192.168.1.100"),
             device_port=int(os.getenv("LCR_PORT", "10000")),

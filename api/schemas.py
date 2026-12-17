@@ -43,11 +43,6 @@ class StartDeliveryRequest(ApiModel):
         return self.preset_value if self.preset_value is not None else self.preset_volume
 
 
-class AcknowledgeTransactionRequest(ApiModel):
-    expected_sale_number: int
-    confirm: bool = False
-
-
 class MessageResponse(BaseModel):
     success: bool = True
     message: str

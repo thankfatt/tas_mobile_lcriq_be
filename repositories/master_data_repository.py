@@ -9,6 +9,8 @@ class MasterDataRepository:
         for name, value in (filters or {}).items():
             if value is not None:
                 statement = statement.where(getattr(model, name) == value)
+        # Deterministic newest-first order so skip/limit pages are stable.
+        statement = statement.order_by(model.id.desc())
         return db.scalars(statement.offset(offset).limit(limit)).all()
 
     @staticmethod

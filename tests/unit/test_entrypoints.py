@@ -83,6 +83,19 @@ def test_official_cli_options_reach_central_settings_and_uvicorn(monkeypatch, ca
     assert "Device: 192.168.1.100:10000" in capsys.readouterr().out
 
 
+def test_cli_device_override_reaches_the_served_app(monkeypatch):
+    """Regression: the served app must use --lcr-host, not the import-time default."""
+    import api.app  # noqa: F401 - the module-level app already exists, as under `python -m api`
+
+    served = {}
+    monkeypatch.setattr("api.cli.uvicorn.run", lambda app, **kwargs: served.update(app=app))
+    api_main(["--lcr-host", "127.0.0.1", "--lcr-port", "10001"])
+    settings = served["app"].state.settings
+    assert (settings.device_host, settings.device_port) == ("127.0.0.1", 10001)
+    runtime_settings = served["app"].state.device_runtime.settings
+    assert (runtime_settings.device_host, runtime_settings.device_port) == ("127.0.0.1", 10001)
+
+
 def test_reader_entrypoint_help_is_available() -> None:
     result = subprocess.run(
         [sys.executable, "lcp_reader.py", "--help"],
