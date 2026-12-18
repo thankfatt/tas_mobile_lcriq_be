@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { apiRequest, displayApiError } from '../api/client.js';
 import { Brand, Icon } from './ui.jsx';
+import { DeliverySteps, PendingRegistrations, STEP_LABELS } from './Registration.jsx';
 
 const numberFormat = new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 3 });
 const dateFormat = new Intl.DateTimeFormat('vi-VN', { dateStyle: 'medium', timeStyle: 'short' });
@@ -26,7 +27,7 @@ function sortNewest(items) {
 
 function stateLabel(value) {
   return ({
-    IN_PROGRESS: 'Đang thực hiện', COMPLETED: 'Đã hoàn thành', CANCELLED: 'Đã hủy', REVIEW_REQUIRED: 'Cần rà soát',
+    REGISTERED: 'Đã đăng ký', IN_PROGRESS: 'Đang thực hiện', COMPLETED: 'Đã hoàn thành', CANCELLED: 'Đã hủy', REVIEW_REQUIRED: 'Cần rà soát',
     NOT_CAPTURED: 'Chưa chụp', CAPTURING: 'Đang chụp', CAPTURED: 'Đã chụp', FAILED: 'Thất bại',
   })[value] || value || 'Chưa có dữ liệu';
 }
@@ -128,7 +129,7 @@ function EmptyState({ icon = 'box', title, description }) {
   return <div className="empty-state"><div className="empty-state-icon"><Icon name={icon} size={21} /></div><strong>{title}</strong><span>{description}</span></div>;
 }
 
-function SessionPanel({ active, loading, error, user, onUpdatePlan }) {
+function SessionPanel({ active, loading, error, user, onUpdatePlan, token, onChanged, onAuthError }) {
   const [editing, setEditing] = useState(false);
   const [presetDraft, setPresetDraft] = useState('');
   const [targetDraft, setTargetDraft] = useState('');
@@ -157,7 +158,8 @@ function SessionPanel({ active, loading, error, user, onUpdatePlan }) {
     actualNet !== null && actualNet !== undefined ? `Net ${displayValue(actualNet)}${quantityUnit ? ` ${quantityUnit}` : ''}` : null,
   ].filter(Boolean).join(' · ') || 'Snapshot không có quantity' : session.capture_status === 'FAILED' ? 'Lần chụp snapshot thất bại' : 'Chưa có snapshot';
   const operatorName = operator?.full_name || operator?.username || (session.operator_id === user.id ? user.username : `ID ${session.operator_id}`);
-  const planIsEditable = session.status === 'IN_PROGRESS' && session.capture_status === 'NOT_CAPTURED';
+  // Plan is frozen once the preset has been written to the device.
+  const planIsEditable = session.status === 'IN_PROGRESS' && session.capture_status === 'NOT_CAPTURED' && (session.delivery_step || 'NONE') === 'NONE';
 
   async function savePlan(event) {
     event.preventDefault();
@@ -192,6 +194,7 @@ function SessionPanel({ active, loading, error, user, onUpdatePlan }) {
       <SessionField icon="box" label="Preset" value={session.preset || 'Chưa cấu hình'} muted={!session.preset} />
       <SessionField icon="activity" label="Số lượng mục tiêu" value={session.target_quantity === null || session.target_quantity === undefined ? 'Chưa cấu hình' : `${displayValue(session.target_quantity)}${session.target_quantity_unit ? ` ${session.target_quantity_unit}` : ''}`} muted={session.target_quantity === null || session.target_quantity === undefined} />
       <SessionField icon="droplet" label="Số lượng thực tế" value={actualValues} muted={!snapshot} />
+      <SessionField icon="activity" label="Bước thiết bị" value={STEP_LABELS[session.delivery_step] || 'Chưa nạp preset'} />
     </div>
     {editing && <form className="session-plan-form" onSubmit={savePlan}>
       <div className="plan-form-heading"><strong>Kế hoạch TAS</strong><span>Lưu vào session, không gửi lệnh điều khiển tới thiết bị.</span></div>
@@ -201,6 +204,7 @@ function SessionPanel({ active, loading, error, user, onUpdatePlan }) {
       {planError && <p className="plan-form-error" role="alert">{planError}</p>}
       <div className="plan-form-actions"><button type="button" className="plan-cancel-button" onClick={() => setEditing(false)}>Hủy</button><button type="submit" className="plan-save-button" disabled={savingPlan}>{savingPlan ? 'Đang lưu…' : 'Lưu kế hoạch'}</button></div>
     </form>}
+    {user.role !== 'DISPATCHER' && <DeliverySteps session={session} token={token} onChanged={onChanged} onAuthError={onAuthError} />}
     <div className="session-bottom"><span>Capture: <strong>{stateLabel(session.capture_status)}</strong></span><span>{snapshot?.captured_at ? `Snapshot ${formatTime(snapshot.captured_at)}` : 'Chưa có thời gian snapshot'}</span></div>
     {device && <div className="session-device-note">Thiết bị TAS gắn với phiên: {device.device_name || device.device_code || `ID ${session.device_id}`}.</div>}
   </section>;
@@ -300,8 +304,8 @@ export default function Dashboard({ token, user, onLogout }) {
     let visibleSessions = sessionsRef.current;
     if (sessionsResult.status === 'fulfilled') {
       const rows = sessionsResult.value.items || [];
-      visibleSessions = user.role === 'OPERATOR' ? rows.filter((row) => row.operator_id === user.id) : rows;
-      visibleSessions = sortNewest(visibleSessions);
+      // The API already limits rows by role (OPERATOR: own sessions + pending bookings).
+      visibleSessions = sortNewest(rows);
       sessionsRef.current = visibleSessions;
       setSessions(visibleSessions);
       setSessionsError('');
@@ -309,7 +313,7 @@ export default function Dashboard({ token, user, onLogout }) {
       setSessionsError(displayApiError(sessionsResult.reason, 'sessions'));
     }
 
-    const inProgress = visibleSessions.filter((row) => row.status === 'IN_PROGRESS');
+    const inProgress = visibleSessions.filter((row) => row.status === 'IN_PROGRESS' && (user.role === 'ADMIN' || row.operator_id === user.id));
     const current = inProgress[0] || null;
     let activeSnapshot = null;
     if (current?.capture_status === 'CAPTURED') {
@@ -391,7 +395,8 @@ export default function Dashboard({ token, user, onLogout }) {
           <div className="primary-grid"><DeviceInformation payload={payload} loading={loading} /><DeliveryOverview payload={payload} /></div>
         </section>
         <section className="dashboard-section"><SectionTitle title="Operational Overview" subtitle="TAS session tách biệt với trạng thái delivery trên thiết bị" />
-          <div className="primary-grid"><SessionPanel active={active} loading={loading} error={sessionsError} user={user} onUpdatePlan={updateSessionPlan} /><RecentActivity transaction={data.delivery?.latest_transaction} loading={loading} error={deviceError} /></div>
+          <PendingRegistrations sessions={sessions.filter((row) => row.status === 'REGISTERED')} token={token} onChanged={reload} onAuthError={onLogout} />
+          <div className="primary-grid"><SessionPanel active={active} loading={loading} error={sessionsError} user={user} onUpdatePlan={updateSessionPlan} token={token} onChanged={reload} onAuthError={onLogout} /><RecentActivity transaction={data.delivery?.latest_transaction} loading={loading} error={deviceError} /></div>
         </section>
         <section className="dashboard-section alerts-section"><SectionTitle title="Alerts" subtitle="Lỗi đọc dữ liệu và trạng thái nghiệp vụ đã xác minh" />
           <AlertsPanel alerts={alerts} loading={loading} errors={{ device: deviceError, sessions: sessionsError, at: attemptedAt }} />

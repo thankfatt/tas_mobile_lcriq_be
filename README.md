@@ -174,7 +174,7 @@ Run the initial schema migration and inspect the current revision with:
 .\.venv\Scripts\alembic.exe revision --autogenerate -m "description"
 ```
 
-Users, drivers, vehicles, devices and measurement sessions are available under `/api/v1`. Master records use list/create/get/patch/status endpoints; list routes support `skip`, `limit` and `is_active`. User creation accepts a password and stores only a PBKDF2-SHA256 hash. Device records are inventory metadata; the active LCP runtime continues to use the existing `LCR_*` settings.
+Users, drivers, vehicles, devices and measurement sessions are available under `/api/v1`. Master records use list/create/get/patch/status endpoints; list routes support `skip`, `limit` and `is_active` and return newest records first (`id` descending). `PATCH /{id}` accepts only the documented fields of that record (unknown keys → 422) with the same range checks as create; `PATCH /{id}/status` requires a JSON boolean `{"is_active": true|false}`. An ADMIN cannot deactivate or demote their own account or the last active ADMIN (409). User creation accepts a password and stores only a PBKDF2-SHA256 hash. Device records are inventory metadata; the active LCP runtime continues to use the existing `LCR_*` settings.
 
 A measurement session has one capture attempt. Capture atomically claims `NOT_CAPTURED → CAPTURING`, commits before reading the device, closes the request-scoped LCP session before snapshot persistence, then ends in `CAPTURED` or final `FAILED`. A unique `measurement_snapshots.session_id` constraint enforces at most one snapshot. Retry after failure returns HTTP 409. Complete requires `CAPTURED` and its snapshot. Read it at `GET /api/v1/measurements/sessions/{id}/snapshot`; there is no snapshot-list endpoint. Sessions store optional TAS plan fields `preset`, `target_quantity`, and `target_quantity_unit`; they are set on `POST /api/v1/measurements/sessions` or updated with `PATCH /api/v1/measurements/sessions/{id}` while the session is `IN_PROGRESS` and `NOT_CAPTURED`. These fields are TAS-only and do not send LCP control commands. Apply the schema update with `alembic upgrade head`.
 
@@ -216,9 +216,23 @@ Hoặc body cũ dùng `preset_volume`:
 }
 ```
 
-Các API điều khiển mở session riêng nhưng không được gọi trên thiết bị thật trong giai đoạn kiểm thử chỉ đọc. Preset value được scale theo Field 39; cần xác nhận đơn vị payload với frontend trước khi vận hành.
+Các API điều khiển mở session riêng nhưng không được gọi trên thiết bị thật trong giai đoạn kiểm thử chỉ đọc. Preset value được scale theo Field 39; nếu giá trị có nhiều chữ số thập phân hơn Field 39 cho phép hoặc vượt phạm vi signed 32-bit, API trả 422 `INVALID_PRESET_VALUE` và không gửi lệnh ghi nào. Cần xác nhận đơn vị payload với frontend trước khi vận hành.
+
+Lỗi HTTP do API tự từ chối có `error.code` theo status: `BAD_REQUEST` (400), `UNAUTHORIZED` (401), `FORBIDDEN` (403), `NOT_FOUND` (404), `CONFLICT` (409), `VALIDATION_ERROR` (422), `BAD_GATEWAY` (502), `SERVICE_UNAVAILABLE` (503); status khác dùng `REQUEST_REJECTED`. Mã lỗi thiết bị (`DEVICE_TIMEOUT`, `DEVICE_BUSY`, …) giữ nguyên.
 
 Transaction/ticket APIs and standalone security/machine status endpoints have been removed from the public API. Delivery APIs, measurement sessions, CRUD, and the measurement read APIs remain available.
+
+### Demo: điều độ đăng ký trước, nhân viên giàn xuất hàng
+
+Luồng dùng một thiết bị (cấu hình `LCR_*`) và tài khoản theo 3 role:
+
+1. `alembic upgrade head` (migration `20261217_0003` thêm role `DISPATCHER`, trạng thái `REGISTERED`, cột `registered_by`, `delivery_step`).
+2. ADMIN tạo tài khoản qua `POST /api/v1/users` với `role` = `DISPATCHER` (điều độ) hoặc `OPERATOR` (nhân viên giàn), cùng tài xế, xe và đúng một thiết bị đang hoạt động.
+3. DISPATCHER đăng nhập frontend, đăng ký chuyến (tài xế, xe, lượng cần lấy) → `POST /api/v1/measurements/registrations`, phiên ở trạng thái `REGISTERED`.
+4. OPERATOR thấy danh sách "Đăng ký chờ nhận xe", bấm **Nhận xe** (`/sessions/{id}/accept`, chỉ một người nhận được), rồi lần lượt **Nạp preset** (ghi lượng đăng ký vào Gross Preset, Field 5) → **Start** → **End** → **Chốt số** → **Hoàn tất**. Server chặn mọi bước sai thứ tự (409); lệnh thiết bị trả UNKNOWN không bao giờ được gửi lại tự động.
+   - **Đồng bộ với thiết bị thật:** Start/End được xác minh tối đa khoảng 10 giây. Nếu chưa xác nhận kịp, server đọc trạng thái xuất (0x28, chỉ đọc) rồi cập nhật bước theo thiết bị. **End** bấm được cả khi web còn ở "Đã nạp preset": server đọc thiết bị trước và chỉ gửi End khi thiết bị đang mở lần xuất (nếu không thì trả 409). Nút **Đồng bộ thiết bị** (`POST /sessions/{id}/sync`) không gửi lệnh nào, chỉ đưa bước trên web về khớp với thiết bị (kể cả khi Start/End được bấm ngay trên thiết bị).
+
+DISPATCHER không đọc được dữ liệu thiết bị và không gửi được lệnh điều khiển; chỉ xem và hủy (khi chưa nhận xe) các chuyến của mình.
 
 ## 9. Integration guides
 
@@ -280,7 +294,7 @@ Historical test/hardware results in older phase documents apply to those runs on
 - Kết nối TCP tới `192.168.1.100:10000` chưa thành công từ môi trường Codex; xem `REAL_DEVICE_TEST_REPORT.md`.
 - Chưa xác minh firmware/field behavior và timing trên đúng thiết bị triển khai.
 - Chưa nghiệm thu printer, van, bơm, relay hoặc hành vi vật lý khi mất điện.
-- Chưa có Authentication/Authorization; cần bổ sung trước khi expose API ra mạng không tin cậy.
+- Đã có JWT + phân quyền ADMIN/OPERATOR, nhưng chưa có HTTPS, đổi mật khẩu hay thu hồi token; vẫn không expose API ra mạng không tin cậy.
 - Cần frontend source để nghiệm thu trực tiếp toàn bộ request/response contract và đơn vị preset.
 - Không tự động retry command có kết quả UNKNOWN; người vận hành cần đọc lại trạng thái trước khi quyết định.
 
@@ -294,4 +308,4 @@ npm install
 npm run dev
 ```
 
-Mở `http://localhost:5173`. Frontend mặc định gọi backend tại `http://127.0.0.1:5002`; có thể đổi địa chỉ trong `frontend/.env.local` theo mẫu `frontend/.env.example`. Đăng nhập bằng tài khoản backend. Sau đăng nhập, frontend gửi JWT và tải `GET /api/v1/dashboard`; nút **Cập nhật** đọc lại dashboard theo yêu cầu.
+Mở `http://localhost:5173`. Frontend mặc định gọi backend tại `http://127.0.0.1:5001` (cùng cổng mặc định của API); có thể đổi địa chỉ trong `frontend/.env.local` theo mẫu `frontend/.env.example`. Đăng nhập bằng tài khoản backend. Sau đăng nhập, frontend gửi JWT và tải `GET /api/v1/dashboard`; nút **Cập nhật** đọc lại dashboard theo yêu cầu.

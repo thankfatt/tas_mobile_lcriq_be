@@ -7,7 +7,7 @@ class MeasurementSession(Base):
     __tablename__ = "measurement_sessions"
     __table_args__ = (
         Index("ix_measurement_sessions_status", "status"),
-        CheckConstraint("status IN ('IN_PROGRESS','COMPLETED','CANCELLED','REVIEW_REQUIRED')", name="ck_measurement_sessions_status"),
+        CheckConstraint("status IN ('REGISTERED','IN_PROGRESS','COMPLETED','CANCELLED','REVIEW_REQUIRED')", name="ck_measurement_sessions_status"),
         CheckConstraint("capture_status IN ('NOT_CAPTURED','CAPTURING','CAPTURED','FAILED')", name="ck_measurement_sessions_capture_status"),
     )
     id: Mapped[int] = mapped_column(BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True)
@@ -21,11 +21,15 @@ class MeasurementSession(Base):
     target_quantity_unit: Mapped[str | None] = mapped_column(String(50))
     status: Mapped[str] = mapped_column(String(30), nullable=False, default="IN_PROGRESS")
     capture_status: Mapped[str] = mapped_column(String(20), nullable=False, default="NOT_CAPTURED", server_default="NOT_CAPTURED")
+    # Registration flow: who booked the trip, and how far the bay operator got
+    # with the device (NONE -> PRESET_LOADED -> STARTED -> ENDED).
+    registered_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"), index=True)
+    delivery_step: Mapped[str] = mapped_column(String(20), nullable=False, default="NONE", server_default="NONE")
     started_at: Mapped[object] = mapped_column(DateTime(timezone=True), server_default=func.now())
     completed_at: Mapped[object | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[object] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[object] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
-    operator: Mapped["User"] = relationship(back_populates="sessions")
+    operator: Mapped["User"] = relationship(back_populates="sessions", foreign_keys=[operator_id])
     driver: Mapped["Driver"] = relationship(back_populates="sessions")
     vehicle: Mapped["Vehicle"] = relationship(back_populates="sessions")
     device: Mapped["Device"] = relationship(back_populates="sessions")

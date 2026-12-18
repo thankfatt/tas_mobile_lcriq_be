@@ -3,18 +3,16 @@
 from __future__ import annotations
 
 import logging
-from html import escape
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone, timedelta
 from typing import Any, Literal
 
-from fastapi import APIRouter, FastAPI, Query, Request
+from fastapi import APIRouter, FastAPI, Request
 from fastapi import Depends
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.exceptions import HTTPException as FastAPIHTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, JSONResponse
 
 from lcp.exceptions import (
     CommandOutcomeUnknownError,
@@ -31,19 +29,15 @@ from services.exceptions import (
     InvalidDeviceResponseError,
     TransactionChangedError,
 )
-from services.security_service import SecurityService
-from services.status_service import DeviceStatusService
 from services.measurement_service import MeasurementService
 from services.delivery_details_service import DeliveryDetailsService
 
 from .config import ApiSettings
-from security.jwt import get_current_user, require_roles
+from security.jwt import require_roles
 from .runtime import DeviceRuntime
-from .schemas import (
-    AcknowledgeTransactionRequest, DeviceSnapshotResponse, PresetRequest,
-    StartDeliveryRequest,
-)
+from .schemas import PresetRequest, StartDeliveryRequest
 from .serialization import to_primitive
+from .errors import error_response
 from .readable import (
     decode_field_type,
     decode_field_value,
@@ -75,14 +69,21 @@ NamedReadFieldKey = Literal[
 ]
 
 
-def _error(code: str, message: str, status_code: int, details: Any = None) -> JSONResponse:
-    payload: dict[str, Any] = {"success": False, "error": {"code": code, "message": message}}
-    if details is not None:
-        payload["error"]["details"] = details
-    # Additive metadata: handlers return only after request-scoped session
-    # cleanup (or before opening one), so no device socket remains held.
-    payload["meta"] = {"data_quality": "ERROR", "session_closed": True}
-    return JSONResponse(status_code=status_code, content=payload)
+HTTP_ERROR_CODES = {
+    400: "BAD_REQUEST",
+    401: "UNAUTHORIZED",
+    403: "FORBIDDEN",
+    404: "NOT_FOUND",
+    405: "METHOD_NOT_ALLOWED",
+    409: "CONFLICT",
+    422: "VALIDATION_ERROR",
+    502: "BAD_GATEWAY",
+    503: "SERVICE_UNAVAILABLE",
+}
+
+
+# Kept under the historical name; tests and handlers import ``_error``.
+_error = error_response
 
 
 def create_app(
@@ -120,6 +121,7 @@ def create_app(
             {"name": "Drivers Management", "description": "ADMIN manages records; ADMIN and OPERATOR can read them."},
             {"name": "Vehicles Management", "description": "ADMIN manages records; ADMIN and OPERATOR can read them."},
             {"name": "Devices Management", "description": "ADMIN manages records; ADMIN and OPERATOR can read them. DB device settings do not change active LCP configuration."},
+            {"name": "Trip Registration", "description": "DISPATCHER books a trip (REGISTERED); OPERATOR accepts it and drives preset/start/end on the device."},
             {"name": "Measurement Operations", "description": "ADMIN and OPERATOR. OPERATOR access is limited to sessions they created."},
             {"name": "Device Operations", "description": "Authenticated ADMIN and OPERATOR device reads."},
             {"name": "Device Control", "description": "ADMIN only. Preset, start, stop and end commands can affect physical equipment."},
@@ -148,7 +150,8 @@ def create_app(
 
     @app.exception_handler(FastAPIHTTPException)
     async def http_exception_handler(_: Request, exc: FastAPIHTTPException):
-        response = _error("REQUEST_REJECTED", str(exc.detail), exc.status_code)
+        code = HTTP_ERROR_CODES.get(exc.status_code, "REQUEST_REJECTED")
+        response = _error(code, str(exc.detail), exc.status_code)
         if exc.headers:
             response.headers.update(exc.headers)
         return response
@@ -274,17 +277,6 @@ def create_app(
     def health() -> dict[str, Any]:
         return {"success": True, "api": "UP", "device": device_runtime.get_status()["connection_state"]}
 
-    @router.get("/", response_class=HTMLResponse, include_in_schema=False)
-    def security_dashboard() -> HTMLResponse:
-        target = escape(f"{app_settings.device_host}:{app_settings.device_port}")
-        page = '''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>LCR.iQ Security</title><style>
-body{font:16px system-ui,sans-serif;max-width:760px;margin:40px auto;padding:0 18px;color:#17212b;background:#f4f7fa}main{background:#fff;border:1px solid #d8e0e8;border-radius:12px;padding:24px}h1{margin-top:0}button{padding:10px 18px;border:0;border-radius:7px;background:#1266a8;color:white;font-size:1rem;cursor:pointer}button:disabled{opacity:.55;cursor:wait}.meta{color:#475569;margin:8px 0 20px}.status{font-weight:600}dl{display:grid;grid-template-columns:1fr 1fr;gap:12px}.field{border-top:1px solid #e5eaf0;padding:14px 0}dt{font-weight:600}dd{margin:4px 0 0}.error{color:#b42318}.ok{color:#087443}
-</style></head><body><main><h1>LCR.iQ Security</h1><p>API: <span id="api" class="status">Checking</span></p><p>Device: <span id="device" class="status">Not read</span> — <code>__DEVICE__</code></p><button id="refresh">Refresh from device</button><p id="message" class="meta">Manual refresh only. Each read opens and closes one device session.</p>
-<dl><div class="field"><dt>Field 19 — Date Format</dt><dd id="f19">Not read</dd></div><div class="field"><dt>Field 73 — User Security</dt><dd id="f73">Not read</dd></div><div class="field"><dt>Field 275 — Menu Access Protection</dt><dd id="f275">Not read</dd></div></dl></main><script>
-const button=document.getElementById('refresh');async function refresh(){button.disabled=true;document.getElementById('device').textContent='Reading…';document.getElementById('message').textContent='';for(const id of [19,73,275]){const el=document.getElementById('f'+id);el.textContent='Reading…';el.className=''}try{const h=await fetch('/health');const health=await h.json();document.getElementById('api').textContent=health.api==='UP'?'UP':'ERROR';const r=await fetch('/api/v1/device/security',{cache:'no-store'});const body=await r.json();document.getElementById('device').textContent=body.success?'Read successful; session closed':'Read incomplete; session closed';for(const [key,id] of [['date_format',19],['user_security',73],['menu_access_protection',275]]){const f=body.data?.[key],el=document.getElementById('f'+id);el.textContent=f?(f.status==='OK'?`${f.displayValue} (raw ${f.value})`:`ERROR: ${f.error||'field read failed'}`):'No field data';el.className=f?.status==='OK'?'ok':'error'}document.getElementById('message').textContent=body.meta?.timestamp?`Updated ${body.meta.timestamp} · ${body.meta.data_quality}`:(body.error?.message||'Response received')}catch(e){document.getElementById('device').textContent='Connection/API error';document.getElementById('message').textContent=String(e);document.getElementById('message').className='meta error'}finally{button.disabled=false}}button.addEventListener('click',refresh);fetch('/health').then(r=>r.json()).then(x=>document.getElementById('api').textContent=x.api||'ERROR').catch(()=>document.getElementById('api').textContent='DOWN');
-</script></body></html>'''.replace("__DEVICE__", target)
-        return HTMLResponse(page)
-
     @router.get("/api/status")
     @router.get("/api/data", include_in_schema=False)
     def get_status() -> dict[str, Any]:
@@ -386,57 +378,6 @@ const button=document.getElementById('refresh');async function refresh(){button.
         with device_runtime.device_session() as services:
             start = services.client.exchange_sequence
             return read_result(services, services.device.get_version(), start)
-
-    @router.get("/api/device/security-level")
-    def get_security_level() -> dict[str, Any]:
-        with device_runtime.device_session() as services:
-            start = services.client.exchange_sequence
-            return read_result(services, services.device.get_security_level(), start)
-
-    @router.get("/api/v1/device/security", summary="Read documented Security settings")
-    def get_security_settings() -> dict[str, Any]:
-        with device_runtime.device_session() as services:
-            data = SecurityService(services.device).read_security()
-        has_errors = any(field["status"] != "OK" for field in data.values())
-        return {
-            "success": not has_errors,
-            "data": data,
-            "meta": {
-                "timestamp": datetime.now(timezone.utc).isoformat(),
-                "session_closed": True,
-                "data_quality": "PARTIAL" if has_errors else "GOOD",
-            },
-        }
-
-    @router.get("/api/device/status")
-    def get_machine_status() -> dict[str, Any]:
-        with device_runtime.device_session() as services:
-            start = services.client.exchange_sequence
-            return read_result(services, services.device.get_machine_status(), start)
-
-    @router.get("/api/v1/device/status", summary="Read documented machine and delivery status")
-    def get_device_status_v1() -> dict[str, Any]:
-        with device_runtime.device_session() as services:
-            data = DeviceStatusService(services.device).read_status()
-        has_unknown = (
-            data["machine_state"]["status"] == "UNKNOWN"
-            or data["wm_mode_active"]["status"] == "UNKNOWN"
-        )
-        has_errors = any(data["error_flags"][key] for key in (
-            "program_checksum_error", "temperature_hardware_error", "watchdog_reset",
-            "compensation_setup_error", "temperature_out_of_range", "meter_calibration_error",
-            "pulser_reversals_error", "preset_field_error", "power_failure_over_15_seconds",
-            "printer_offline_or_busy", "critical_data_access_error",
-        ))
-        return {
-            "success": True,
-            "data": data,
-            "meta": {
-                "timestamp": datetime.now(timezone.utc).isoformat(),
-                "session_closed": True,
-                "data_quality": "PARTIAL" if has_unknown else ("WARNING" if has_errors else "GOOD"),
-            },
-        }
 
     @router.get("/api/device/values/gross-qty", summary="Đọc GrossQty (Field 2)")
     def get_gross_qty() -> dict[str, Any]:
@@ -549,9 +490,14 @@ const button=document.getElementById('refresh');async function refresh(){button.
         }}
 
     @router.post("/api/delivery/preset", tags=["Device Control"], dependencies=[Depends(require_roles("ADMIN"))])
-    def set_delivery_preset(payload: PresetRequest) -> dict[str, Any]:
-        with device_runtime.device_session() as services:
-            result = services.delivery.set_preset(payload.value, payload.field_number)
+    def set_delivery_preset(payload: PresetRequest) -> Any:
+        try:
+            with device_runtime.device_session() as services:
+                result = services.delivery.set_preset(payload.value, payload.field_number)
+        except ValueError as exc:
+            # Raised while encoding the preset against Field 39, before any
+            # write is sent: too many decimals or outside signed 32-bit range.
+            return _error("INVALID_PRESET_VALUE", str(exc), 422)
         if getattr(result, "state", None) == "UNKNOWN":
             device_runtime.mark_command_outcome_unknown(getattr(result, "message", "Preset command outcome UNKNOWN"))
         body = to_primitive(result)
@@ -560,9 +506,13 @@ const button=document.getElementById('refresh');async function refresh(){button.
 
     @router.post("/api/delivery/start", tags=["Device Control"], dependencies=[Depends(require_roles("ADMIN"))])
     @router.post("/api/start", include_in_schema=False, dependencies=[Depends(require_roles("ADMIN"))])
-    def start_delivery(payload: StartDeliveryRequest) -> dict[str, Any]:
-        with device_runtime.device_session() as services:
-            result = services.delivery.start_delivery(payload.effective_preset, payload.preset_field)
+    def start_delivery(payload: StartDeliveryRequest) -> Any:
+        try:
+            with device_runtime.device_session() as services:
+                result = services.delivery.start_delivery(payload.effective_preset, payload.preset_field)
+        except ValueError as exc:
+            # Preset encoding failed before the preset write or Start was sent.
+            return _error("INVALID_PRESET_VALUE", str(exc), 422)
         if getattr(result, "state", None) == "UNKNOWN":
             device_runtime.mark_command_outcome_unknown(getattr(result, "message", "Start command outcome UNKNOWN"))
         body = to_primitive(result)
@@ -591,97 +541,9 @@ const button=document.getElementById('refresh');async function refresh(){button.
         body["delivery_state"] = "ENDED" if body["state"] == "COMPLETED" else body["state"]
         return body
 
-    @router.get("/api/transactions", tags=["Transactions"], dependencies=[Depends(require_roles("ADMIN"))])
-    def get_transactions(delete: bool = Query(default=False)) -> dict[str, Any]:
-        """Đọc transaction cũ nhất; GET không bao giờ xóa dữ liệu."""
-        if delete:
-            return _error(
-                "DESTRUCTIVE_GET_NOT_ALLOWED",
-                "Không thể xóa transaction bằng GET. Dùng POST /api/transactions/acknowledge với confirm=true.",
-                405,
-            )
-        with device_runtime.device_session() as services:
-            start = services.client.exchange_sequence
-            # Chỉ đọc, gom trong cùng session LCP; context manager luôn đóng
-            # TCP khi trả kết quả hoặc khi một phép đọc phát sinh lỗi.
-            with services.coordinator.operation("api_get_transactions"):
-                delivery_status = services.device.get_delivery_status()
-                transaction = services.transactions.get_oldest_transaction()
-                last_details = services.transactions.get_last_delivery_details()
-            items = [to_primitive(transaction)] if transaction is not None else []
-            last = to_primitive(last_details)
-            last_delivery = {
-                "product_id": last.get("product_number"),
-                "sale_number": last.get("sale_number"),
-                "start_time": last.get("start_time"),
-                "finish_time": last.get("finish_time"),
-                "gross_qty": last.get("gross_quantity"),
-                "net_qty": last.get("net_quantity"),
-            }
-
-            return {
-                "success": True,
-                "has_new_saved": delivery_status.transaction_saved,
-                "count": len(items),
-                "transactions": items,
-                "oldest_transaction": items[0] if items else None,
-                "last_delivery": last_delivery,
-                "readable": {"has_new_saved": {"value": delivery_status.transaction_saved,
-                                                       "label_vi": "Có transaction mới đã lưu" if delivery_status.transaction_saved else "Không có transaction mới đã lưu"},
-                             "delivery_status": readable_data(to_primitive(delivery_status)).get("delivery_status")},
-                "diagnostics": services.client.get_exchanges(start),
-                "message": "Đã đọc transaction cũ nhất" if items else "Không còn transaction trong thiết bị",
-                "session_closed": True,
-            }
-
-    @router.get("/api/v1/transactions/oldest", tags=["Transactions"], dependencies=[Depends(require_roles("ADMIN"))])
-    def get_oldest_transaction_v1() -> Any:
-        if not app_settings.enable_transaction_record_read:
-            return _error("TRANSACTION_READ_DISABLED", "Transaction Record read đang tắt; cần xác minh hành vi buffer thiết bị trước khi bật.", 503)
-        with device_runtime.device_session() as services:
-            rc, record = services.transactions.read_oldest_transaction_response()
-        return {"success": True, "data": to_primitive(record), "meta": {
-            "return_code": rc,
-            "return_code_status": "OK" if rc == 0 else "UNKNOWN / UNVERIFIED_DEVICE_RESPONSE_CODE",
-            "data_quality": "GOOD" if record is not None else "UNKNOWN",
-            "session_closed": True,
-        }}
-
-    @router.post("/api/transactions/acknowledge", tags=["Transactions"], dependencies=[Depends(require_roles("ADMIN"))])
-    def acknowledge_transaction(payload: AcknowledgeTransactionRequest) -> dict[str, Any]:
-        if not payload.confirm:
-            return _error(
-                "CONFIRMATION_REQUIRED",
-                "Thao tác xóa transaction cần confirm=true và expected_sale_number chính xác.",
-                400,
-            )
-        with device_runtime.device_session() as services:
-            result = services.transactions.acknowledge_oldest_transaction(payload.expected_sale_number)
-        if result.state == "UNKNOWN":
-            device_runtime.mark_command_outcome_unknown(result.message)
-        return to_primitive(result)
-
-    @router.get("/api/transactions/last-delivery", tags=["Transactions"], dependencies=[Depends(require_roles("ADMIN"))])
-    def get_last_delivery() -> dict[str, Any]:
-        with device_runtime.device_session() as services:
-            start = services.client.exchange_sequence
-            return read_result(services, services.transactions.get_last_delivery_details(), start)
-
-    # Keep the public surface focused on CRUD, measurement sessions and delivery.
-    # These legacy/diagnostic endpoints were unreliable or unused in the client flow.
-    removed_api_paths = {
-        "/api/transactions",
-        "/api/v1/transactions/oldest",
-        "/api/transactions/acknowledge",
-        "/api/transactions/last-delivery",
-        "/api/device/security-level",
-        "/api/v1/device/security",
-        "/api/device/status",
-        "/api/v1/device/status",
-    }
-    router.routes = [route for route in router.routes if route.path not in removed_api_paths]
     app.include_router(public_router)
-    app.include_router(router, dependencies=[Depends(get_current_user)])
+    # Device reads are for warehouse staff; DISPATCHER accounts only book trips.
+    app.include_router(router, dependencies=[Depends(require_roles("ADMIN", "OPERATOR"))])
     return app
 
 

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import Dashboard from './components/Dashboard.jsx';
 import Login from './components/Login.jsx';
+import { DispatcherView } from './components/Registration.jsx';
 import { apiRequest } from './api/client.js';
 
 export default function App() {
@@ -47,5 +48,7 @@ export default function App() {
 
   if (checkingSession) return <div className="session-loading"><span className="spinner spinner-dark" /> Đang khôi phục phiên làm việc</div>;
   if (!token || !user) return <Login onLogin={acceptLogin} initialMessage={sessionError} />;
+  // Dispatchers only book trips; they have no access to device data.
+  if (user.role === 'DISPATCHER') return <DispatcherView token={token} user={user} onLogout={logout} />;
   return <Dashboard token={token} user={user} onLogout={logout} />;
 }

@@ -90,7 +90,9 @@ class DeviceRuntime:
                 connect_timeout=self.settings.connect_timeout,
                 read_timeout=self.settings.read_timeout,
             )
-            services = LCRIntegrationServices(client)
+            # A real LCR.iQ can take several seconds (BEGINNING, valve, pump)
+            # before Start/End show up in the delivery status: verify for ~10 s.
+            services = LCRIntegrationServices(client, verification_attempts=20, verification_interval=0.5)
             self._set_connection_state("CONNECTING", error=None)
             services.connect()
             self._set_connection_state("CONNECTED", error=None, connected=True)

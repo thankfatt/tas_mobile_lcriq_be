@@ -66,9 +66,15 @@ def main(argv: Sequence[str] | None = None) -> None:
     print(f"[*] LCP Nodes: to={settings.to_node}, from={settings.from_node}")
     print("[*] API binds localhost by default; LAN exposure requires explicit API_HOST.")
 
-    uvicorn.run(
-        "api.app:app",
-        host=settings.api_host,
-        port=settings.api_port,
-        reload=args.reload,
-    )
+    if args.reload:
+        # Reload starts a fresh worker process that imports api.app after the
+        # environment overrides above, so the import string is safe here.
+        uvicorn.run("api.app:app", host=settings.api_host, port=settings.api_port, reload=True)
+        return
+    # ``python -m api`` imports the api package (and its module-level app)
+    # before these overrides are applied, so that app still holds the .env/
+    # default device. Build the served app from the resolved settings instead,
+    # otherwise --lcr-host/--lcr-port would be printed but silently ignored.
+    from .app import create_app
+
+    uvicorn.run(create_app(settings=settings), host=settings.api_host, port=settings.api_port)
