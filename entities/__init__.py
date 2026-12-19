@@ -3,5 +3,6 @@ from .driver import Driver
 from .vehicle import Vehicle
 from .device import Device
 from .measurement import MeasurementSession, MeasurementSnapshot, MeasurementNote
+from .driver_history import DriverHistory
 
-__all__ = ["User", "Driver", "Vehicle", "Device", "MeasurementSession", "MeasurementSnapshot", "MeasurementNote"]
+__all__ = ["User", "Driver", "Vehicle", "Device", "MeasurementSession", "MeasurementSnapshot", "MeasurementNote", "DriverHistory"]

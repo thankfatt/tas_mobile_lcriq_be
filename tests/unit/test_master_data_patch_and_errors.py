@@ -93,6 +93,47 @@ def test_status_patch_rejects_string_false_instead_of_activating(api):
     assert response.json()["is_active"] is False
 
 
+def test_rfid_scan_toggles_driver_in_and_out(api):
+    client, _, _ = api
+    first = client.post("/api/rfid/scan", json={
+        "epc": "D1",
+        "rssi": -52,
+        "antenna": 1,
+        "timestamp": "2026-12-19T10:00:00",
+        "deviceId": "android-rfid-01",
+        "reader": "RFD4031-G10B700-US",
+    })
+    assert first.status_code == 200
+    assert first.json()["action"] == "IN"
+    assert first.json()["driver"]["driver_code"] == "D1"
+
+    status = client.get("/api/v1/rfid/drivers/status")
+    assert status.status_code == 200
+    assert len(status.json()["items"]) == 1
+
+    second = client.post("/api/rfid/scan", json={
+        "epc": "D1",
+        "timestamp": "2026-12-19T10:45:00",
+    })
+    assert second.status_code == 200
+    assert second.json()["action"] == "OUT"
+
+    status = client.get("/api/v1/rfid/drivers/status")
+    assert status.status_code == 200
+    assert status.json()["items"] == []
+    history = client.get("/api/v1/rfid/drivers/history")
+    assert history.status_code == 200
+    assert len(history.json()["items"]) == 1
+    assert history.json()["items"][0]["history"]["status"] == "OUT"
+    assert history.json()["items"][0]["history"]["duration_minutes"] == 45
+
+
+def test_rfid_scan_returns_404_for_unknown_epc(api):
+    client, _, _ = api
+    response = client.post("/api/rfid/scan", json={"epc": "UNKNOWN", "timestamp": "2026-12-19T10:00:00"})
+    assert response.status_code == 404
+
+
 def test_patch_applies_create_rules_and_rejects_unknown_or_null_fields(api):
     client, _, _ = api
     assert client.patch("/api/v1/devices/1", json={"port": 99999}).status_code == 422

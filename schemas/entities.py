@@ -1,4 +1,5 @@
 from decimal import Decimal
+from datetime import datetime
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from typing import ClassVar, Literal
 
@@ -93,6 +94,16 @@ class DeviceUpdate(_PartialUpdate):
     to_node: int | None = Field(default=None, ge=0, le=255)
     from_node: int | None = Field(default=None, ge=1, le=255)
     is_active: bool | None = None
+
+
+class RfidScanPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    epc: str = Field(min_length=1, max_length=64)
+    rssi: int | None = None
+    antenna: int | None = None
+    timestamp: datetime | None = None
+    deviceId: str | None = Field(default=None, max_length=64)
+    reader: str | None = Field(default=None, max_length=128)
 
 
 class StatusUpdate(BaseModel):

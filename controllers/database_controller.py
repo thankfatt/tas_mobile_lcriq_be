@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from api.serialization import to_primitive
 from security.jwt import AuthUser, get_current_user, hash_password, require_roles
 from database.connection import database_health_check
-from entities import Device, Driver, MeasurementNote, MeasurementSession, MeasurementSnapshot, User, Vehicle
+from entities import Device, Driver, DriverHistory, MeasurementNote, MeasurementSession, MeasurementSnapshot, User, Vehicle
 from repositories.measurement_repository import claim_capture, get_snapshot
 from schemas.entities import (
     DeviceCreate, DeviceUpdate, DriverCreate, DriverUpdate, NoteCreate, RegistrationCreate, SessionCreate,
@@ -135,6 +135,55 @@ _register_master("users", User, UserCreate, UserUpdate, user=True)
 _register_master("drivers", Driver, DriverCreate, DriverUpdate)
 _register_master("vehicles", Vehicle, VehicleCreate, VehicleUpdate)
 _register_master("devices", Device, DeviceCreate, DeviceUpdate)
+
+
+@router.get("/rfid/drivers/status", tags=["RFID"], summary="Tài xế đang trong kho")
+def list_rfid_drivers_in_yard(request: Request, limit: int = Query(500, ge=1, le=1000)):
+    db = _db(request)
+    try:
+        rows = db.scalars(
+            select(DriverHistory)
+            .where(DriverHistory.status == "IN")
+            .order_by(DriverHistory.check_in_time.desc())
+            .limit(limit)
+        ).all()
+        items = []
+        for row in rows:
+            driver = db.scalar(select(Driver).where(Driver.driver_code == row.driver_id))
+            items.append({
+                "history": _json(row),
+                "driver": _json(driver) if driver is not None else None,
+            })
+        return {"items": items, "limit": limit}
+    finally:
+        db.close()
+
+
+@router.get("/rfid/drivers/history", tags=["RFID"], summary="Lịch sử tài xế ra vào kho")
+def list_rfid_driver_history(
+    request: Request,
+    skip: int = Query(0, ge=0),
+    limit: int = Query(500, ge=1, le=1000),
+):
+    db = _db(request)
+    try:
+        # MySQL does not support the PostgreSQL "NULLS LAST" syntax.
+        # For DESC, MySQL places NULL values after non-NULL values.
+        statement = select(DriverHistory).order_by(
+            DriverHistory.check_out_time.desc(),
+            DriverHistory.check_in_time.desc(),
+        )
+        rows = db.scalars(statement.offset(skip).limit(limit)).all()
+        items = []
+        for row in rows:
+            driver = db.scalar(select(Driver).where(Driver.driver_code == row.driver_id))
+            items.append({
+                "history": _json(row),
+                "driver": _json(driver) if driver is not None else None,
+            })
+        return {"items": items, "skip": skip, "limit": limit}
+    finally:
+        db.close()
 
 
 @router.get("/measurements/sessions", tags=["Measurement Operations"])

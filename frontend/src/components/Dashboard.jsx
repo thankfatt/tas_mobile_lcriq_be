@@ -250,8 +250,94 @@ function DateTime() {
   return <div className="current-datetime"><div className="datetime-icon"><Icon name="calendar" size={17} /></div><div><strong>{new Intl.DateTimeFormat('vi-VN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }).format(now)}</strong><span>{new Intl.DateTimeFormat('vi-VN', { weekday: 'short', day: '2-digit', month: '2-digit', year: 'numeric' }).format(now)}</span></div></div>;
 }
 
+function elapsedMinutes(checkIn, checkOut) {
+  if (!checkIn) return null;
+  const start = new Date(checkIn);
+  const end = checkOut ? new Date(checkOut) : new Date();
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) return null;
+  return Math.max(0, Math.floor((end - start) / 60000));
+}
+
+function durationLabel(minutes) {
+  if (minutes === null || minutes === undefined) return 'Không xác định';
+  if (minutes < 60) return `${minutes} phút`;
+  const hours = Math.floor(minutes / 60);
+  const remainder = minutes % 60;
+  return `${hours} giờ${remainder ? ` ${remainder} phút` : ''}`;
+}
+
+function DriverYard({ token, onLogout }) {
+  const [activeTab, setActiveTab] = useState('status');
+  const [statusRows, setStatusRows] = useState([]);
+  const [historyRows, setHistoryRows] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [now, setNow] = useState(() => Date.now());
+
+  const reload = useCallback(async () => {
+    setLoading(true);
+    setError('');
+    const [statusResult, historyResult] = await Promise.allSettled([
+      apiRequest('/api/v1/rfid/drivers/status', { token }),
+      apiRequest('/api/v1/rfid/drivers/history?skip=0&limit=500', { token }),
+    ]);
+    const authFailure = [statusResult, historyResult].find((result) =>
+      result.status === 'rejected' && result.reason?.status === 401);
+    if (authFailure) {
+      onLogout();
+      return;
+    }
+    if (statusResult.status === 'fulfilled') setStatusRows(statusResult.value.items || []);
+    if (historyResult.status === 'fulfilled') setHistoryRows(historyResult.value.items || []);
+    if (statusResult.status === 'rejected' || historyResult.status === 'rejected') {
+      setError(displayApiError(
+        statusResult.status === 'rejected' ? statusResult.reason : historyResult.reason,
+        'sessions',
+      ));
+    }
+    setLoading(false);
+  }, [token, onLogout]);
+
+  useEffect(() => {
+    reload();
+    const refreshTimer = window.setInterval(reload, 15000);
+    const clockTimer = window.setInterval(() => setNow(Date.now()), 30000);
+    return () => {
+      window.clearInterval(refreshTimer);
+      window.clearInterval(clockTimer);
+    };
+  }, [reload]);
+
+  return <div className="content-wrap driver-yard-content">
+    <section className="page-heading"><div><div className="page-eyebrow">DRIVER ACCESS <span>•</span> RFID</div><h1>Quản lí tài xế ra vào kho xăng</h1><p>Theo dõi trạng thái trong kho và lịch sử quét thẻ EPC.</p></div><div className="heading-actions"><button className="refresh-button" onClick={reload} disabled={loading}><Icon name="refresh" size={17} /><span>{loading ? 'Đang cập nhật' : 'Cập nhật'}</span></button></div></section>
+    <div className="driver-yard-tabs" role="tablist">
+      <button className={activeTab === 'status' ? 'active' : ''} onClick={() => setActiveTab('status')} role="tab">Status</button>
+      <button className={activeTab === 'history' ? 'active' : ''} onClick={() => setActiveTab('history')} role="tab">History</button>
+    </div>
+    {error && <div className="data-alert" role="alert"><span className="data-alert-icon"><Icon name="alert" size={18} /></span><div><strong>Không tải được dữ liệu tài xế</strong><p>{error}</p></div><button onClick={reload}>Thử lại</button></div>}
+    {activeTab === 'status' ? <section className="panel driver-yard-panel">
+      <PanelHeading icon="truck" title="Tài xế đang trong kho" subtitle={`Cập nhật theo RFID · ${formatTime(new Date(now).toISOString())}`} />
+      {loading && !statusRows.length ? <LoadingRows /> : !statusRows.length ? <EmptyState icon="truck" title="Kho hiện không có tài xế" description="Chưa có thẻ EPC nào được ghi nhận vào kho." /> : <div className="driver-table-wrap"><table className="driver-yard-table"><thead><tr><th>Tài xế</th><th>Mã tài xế</th><th>Thẻ EPC</th><th>Giờ vào</th><th>Thời gian trong kho</th></tr></thead><tbody>{statusRows.map((row) => {
+        const history = row.history;
+        const driver = row.driver;
+        const minutes = elapsedMinutes(history.check_in_time);
+        return <tr key={history.id}><td><strong>{driver?.full_name || 'Không rõ tài xế'}</strong><span>{driver?.company_name || '—'}</span></td><td>{driver?.driver_code || history.driver_id}</td><td className="epc-cell">{history.rfid_epc || '—'}</td><td>{formatTime(history.check_in_time)}</td><td><span className="yard-duration">{durationLabel(minutes)}</span></td></tr>;
+      })}</tbody></table></div>}
+    </section> : <section className="panel driver-yard-panel">
+      <PanelHeading icon="list" title="Lịch sử ra vào kho" subtitle="Dữ liệu đã lưu trong bảng driver_history" />
+      {loading && !historyRows.length ? <LoadingRows /> : !historyRows.length ? <EmptyState icon="calendar" title="Chưa có lịch sử" description="Chưa có lượt quét tài xế nào được lưu." /> : <div className="driver-table-wrap"><table className="driver-yard-table"><thead><tr><th>Tài xế</th><th>Thẻ EPC</th><th>Thời gian vào</th><th>Thời gian ra</th><th>Thời gian ở kho</th><th>Trạng thái</th></tr></thead><tbody>{historyRows.map((row) => {
+        const history = row.history;
+        const driver = row.driver;
+        const minutes = history.duration_minutes ?? elapsedMinutes(history.check_in_time, history.check_out_time);
+        return <tr key={history.id}><td><strong>{driver?.full_name || 'Không rõ tài xế'}</strong><span>{driver?.driver_code || history.driver_id}</span></td><td className="epc-cell">{history.rfid_epc || '—'}</td><td>{formatTime(history.check_in_time)}</td><td>{history.check_out_time ? formatTime(history.check_out_time) : 'Đang trong kho'}</td><td>{history.status === 'IN' ? durationLabel(minutes) : durationLabel(minutes)}</td><td><span className={`yard-status ${history.status === 'IN' ? 'is-in' : 'is-out'}`}>{history.status === 'IN' ? 'Đang trong kho' : 'Đã ra kho'}</span></td></tr>;
+      })}</tbody></table></div>}
+    </section>}
+  </div>;
+}
+
 export default function Dashboard({ token, user, onLogout }) {
   const [payload, setPayload] = useState(null);
+  const [activeView, setActiveView] = useState('overview');
   const [dashboardStale, setDashboardStale] = useState(false);
   const [deviceError, setDeviceError] = useState('');
   const [sessionsError, setSessionsError] = useState('');
@@ -378,13 +464,15 @@ export default function Dashboard({ token, user, onLogout }) {
   return <div className="app-shell">
     <aside className="sidebar">
       <div className="sidebar-brand"><Brand /></div>
-      <div className="nav-caption">WORKSPACE</div><div className="nav-item nav-active"><Icon name="grid" size={18} /><span>Tổng quan</span><span className="nav-active-mark" /></div>
+      <div className="nav-caption">WORKSPACE</div>
+      <button className={`nav-item ${activeView === 'overview' ? 'nav-active' : ''}`} onClick={() => setActiveView('overview')}><Icon name="grid" size={18} /><span>Tổng quan</span>{activeView === 'overview' && <span className="nav-active-mark" />}</button>
+      {user.role === 'ADMIN' && <button className={`nav-item ${activeView === 'drivers' ? 'nav-active' : ''}`} onClick={() => setActiveView('drivers')}><Icon name="truck" size={18} /><span>Tài xế ra/vào kho</span>{activeView === 'drivers' && <span className="nav-active-mark" />}</button>}
       <div className="sidebar-device-card"><div className="side-card-top">THIẾT BỊ</div><strong>LCR.iQ Controller</strong></div>
       <div className="sidebar-bottom"><div className="sidebar-user"><div className="avatar">{(user.username || 'U').slice(0, 1).toUpperCase()}</div><div className="user-info"><strong>{user.username}</strong><small>{user.role}</small></div><button className="icon-button" onClick={onLogout} aria-label="Đăng xuất" title="Đăng xuất"><Icon name="logout" size={17} /></button></div><div className="sidebar-version">LCR.iQ · LOCAL CONSOLE <span>v1.0</span></div></div>
     </aside>
     <main className="main-area">
       <header className="topbar"><div className="breadcrumb"><span>Workspace</span><span className="crumb-separator">/</span><strong>Tổng quan</strong></div><div className="topbar-right"><div className="top-user"><div className="avatar avatar-small">{(user.username || 'U').slice(0, 1).toUpperCase()}</div><span>{user.username}</span></div><span className="role-chip">{user.role}</span><button className="top-logout" onClick={onLogout} title="Đăng xuất"><Icon name="logout" size={17} /></button></div></header>
-      <div className="content-wrap dashboard-content">
+      {activeView === 'drivers' ? <DriverYard token={token} onLogout={onLogout} /> : <div className="content-wrap dashboard-content">
         <section className="page-heading"><div><div className="page-eyebrow">DEVICE OPERATIONS <span>•</span> DASHBOARD</div><h1>Tổng quan vận hành</h1><p>Đo lường, giao hàng và các phiên TAS trong phạm vi tài khoản.</p></div><div className="heading-actions"><DateTime /><button className="refresh-button" onClick={reload} disabled={loading}><Icon name="refresh" size={17} /><span>{loading ? 'Đang cập nhật' : 'Cập nhật'}</span></button></div></section>
         {warningText && <div className="data-alert" role="alert"><span className="data-alert-icon"><Icon name="alert" size={18} /></span><div><strong>{deviceError ? 'Không tải được dữ liệu thiết bị' : 'Không tải được dữ liệu phiên TAS'}</strong><p>{warningText}</p></div><button onClick={reload} disabled={loading}>Thử lại</button></div>}
         <section className="dashboard-section"><SectionTitle title="Measurement Summary" subtitle="Giá trị đọc từ LCR.iQ · Không tự gán đơn vị chưa được xác minh" timestamp={lastUpdated} stale={stale} />
@@ -402,7 +490,7 @@ export default function Dashboard({ token, user, onLogout }) {
           <AlertsPanel alerts={alerts} loading={loading} errors={{ device: deviceError, sessions: sessionsError, at: attemptedAt }} />
         </section>
         <footer className="page-footer"><span>Dữ liệu theo quyền <strong>{user.role}</strong>; không có log audit ngoài các session hiện có.</span><span>{lastUpdated ? `Đọc thành công lúc ${lastUpdated}` : attemptedAt ? `Lần thử đọc ${formatTime(attemptedAt)}` : 'Chưa có thời điểm đọc'}</span></footer>
-      </div>
+      </div>}
     </main>
   </div>;
 }

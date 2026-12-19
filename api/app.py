@@ -13,6 +13,8 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.exceptions import HTTPException as FastAPIHTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
 
 from lcp.exceptions import (
     CommandOutcomeUnknownError,
@@ -31,11 +33,14 @@ from services.exceptions import (
 )
 from services.measurement_service import MeasurementService
 from services.delivery_details_service import DeliveryDetailsService
+from services.master_data_service import master_data_service
 
 from .config import ApiSettings
 from security.jwt import require_roles
 from .runtime import DeviceRuntime
 from .schemas import PresetRequest, StartDeliveryRequest
+from schemas.entities import RfidScanPayload
+from entities import Driver, DriverHistory
 from .serialization import to_primitive
 from .errors import error_response
 from .readable import (
@@ -276,6 +281,73 @@ def create_app(
     @public_router.get("/health")
     def health() -> dict[str, Any]:
         return {"success": True, "api": "UP", "device": device_runtime.get_status()["connection_state"]}
+
+    @public_router.post("/api/rfid/scan", summary="Xử lý quét thẻ RFID tài xế", tags=["RFID"])
+    def scan_rfid(payload: RfidScanPayload) -> dict[str, Any]:
+        epc = payload.epc.strip().upper()
+        db: Session = app.state.db_session_factory()
+        try:
+            driver = db.scalar(
+                select(Driver).where(func.upper(func.trim(Driver.driver_code)) == epc)
+            )
+            if driver is None:
+                raise FastAPIHTTPException(
+                    404,
+                    f"Không tìm thấy tài xế có mã RFID/driver_code: {epc}",
+                )
+
+            scan_time = payload.timestamp or datetime.now(timezone.utc)
+            if scan_time.tzinfo is not None:
+                scan_time = scan_time.astimezone(timezone.utc).replace(tzinfo=None)
+
+            open_history = db.scalar(
+                select(DriverHistory)
+                .where(DriverHistory.driver_id == driver.driver_code, DriverHistory.status == "IN")
+                .order_by(DriverHistory.check_in_time.desc(), DriverHistory.id.desc())
+            )
+            if open_history is not None:
+                if scan_time < open_history.check_in_time:
+                    raise FastAPIHTTPException(422, "Thời gian quét ra kho không được trước thời gian quét vào kho")
+                open_history.check_out_time = scan_time
+                open_history.status = "OUT"
+                open_history.rfid_epc = epc
+                open_history.note = "Quét thẻ RFID: ra kho"
+                if db.bind.dialect.name == "sqlite":
+                    open_history.duration_minutes = max(
+                        0,
+                        int((scan_time - open_history.check_in_time).total_seconds() // 60),
+                    )
+                db.commit()
+                db.refresh(open_history)
+                action = "OUT"
+                history = open_history
+            else:
+                history = DriverHistory(
+                    driver_id=driver.driver_code,
+                    rfid_epc=epc,
+                    check_in_time=scan_time,
+                    status="IN",
+                    note="Quét thẻ RFID: vào kho",
+                )
+                db.add(history)
+                db.commit()
+                db.refresh(history)
+                action = "IN"
+
+            return {
+                "success": True,
+                "action": action,
+                "device": {
+                    "deviceId": payload.deviceId,
+                    "reader": payload.reader,
+                    "antenna": payload.antenna,
+                    "rssi": payload.rssi,
+                },
+                "driver": master_data_service.serialize(driver),
+                "history": master_data_service.serialize(history),
+            }
+        finally:
+            db.close()
 
     @router.get("/api/status")
     @router.get("/api/data", include_in_schema=False)
