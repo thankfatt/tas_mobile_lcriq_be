@@ -36,6 +36,18 @@ def test_build_and_parse_plain_frame_round_trip():
     assert frame.raw == encoded
 
 
+def test_set_field_product_payload_matches_lcp_console():
+    product_id = 16
+    field_value = product_id - 1
+
+    payload = bytes((0x21, 0x00, field_value))
+    encoded = build_lcp_message(250, 254, 0x01, payload)
+    frame = parse_lcp_frame(encoded)
+
+    assert payload == b"\x21\x00\x0f"
+    assert frame.data == payload
+
+
 def test_build_escapes_special_bytes_and_crc_still_validates():
     payload = bytes((0x00, ESC_BYTE, SYNC_BYTE, 0x7E, 0x1B, 0xFF))
     encoded = build_lcp_message(250, 254, 0x01, payload)

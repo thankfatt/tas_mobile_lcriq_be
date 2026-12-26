@@ -5,7 +5,9 @@ from __future__ import annotations
 import logging
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone, timedelta
+from decimal import Decimal
 from typing import Any, Literal
+from types import SimpleNamespace
 
 from fastapi import APIRouter, FastAPI, Request
 from fastapi import Depends
@@ -38,9 +40,9 @@ from services.master_data_service import master_data_service
 from .config import ApiSettings
 from security.jwt import require_roles
 from .runtime import DeviceRuntime
-from .schemas import PresetRequest, StartDeliveryRequest
+from .schemas import PresetRequest, ProductCodeRequest, ProductIdRequest, StartDeliveryRequest
 from schemas.entities import RfidScanPayload
-from entities import Driver, DriverHistory
+from entities import Device, Driver, DriverHistory, Operator, OperatorOrder, Record
 from .serialization import to_primitive
 from .errors import error_response
 from .readable import (
@@ -86,6 +88,162 @@ HTTP_ERROR_CODES = {
     503: "SERVICE_UNAVAILABLE",
 }
 
+
+def _parse_record_datetime(value: str | None, fallback: datetime) -> datetime:
+    if not value:
+        return fallback
+    text = value.strip()
+    if not text:
+        return fallback
+    normalized = text.replace("Z", "+00:00")
+    try:
+        parsed = datetime.fromisoformat(normalized)
+    except ValueError:
+        parsed = None
+        for fmt in ("%Y-%m-%d %H:%M:%S", "%d/%m/%Y %H:%M:%S", "%m/%d/%Y %H:%M:%S"):
+            try:
+                parsed = datetime.strptime(text, fmt)
+                break
+            except ValueError:
+                continue
+    if parsed is None:
+        return fallback
+    if parsed.tzinfo is not None:
+        parsed = parsed.astimezone(timezone.utc).replace(tzinfo=None)
+    return parsed
+
+
+def _read_completed_latest_details(services, attempts: int = 10, interval: float = 0.5):
+    last_error = None
+    for attempt in range(attempts):
+        try:
+            latest = services.transactions.get_last_delivery_details()
+            if latest is not None and latest.sale_number is not None and latest.gross_quantity is not None:
+                return SimpleNamespace(
+                    sale_number=latest.sale_number,
+                    product_number=(latest.product_number + 1)
+                    if latest.product_number is not None and 0 <= latest.product_number <= 15
+                    else latest.product_number,
+                    start_time=latest.start_time,
+                    finish_time=latest.finish_time,
+                    gross_quantity=latest.gross_quantity,
+                    net_quantity=latest.net_quantity,
+                )
+        except Exception as exc:
+            last_error = exc
+        try:
+            latest = services.transactions.get_oldest_transaction()
+            if latest is not None and latest.sale_number is not None:
+                gross = latest.gross_volume
+                net = latest.net_volume
+                if gross is not None:
+                    return SimpleNamespace(
+                        sale_number=latest.sale_number,
+                        product_number=(latest.product + 1) if 0 <= latest.product <= 15 else latest.product,
+                        start_time=latest.date_time or None,
+                        finish_time=None,
+                        gross_quantity=gross,
+                        net_quantity=net,
+                    )
+        except Exception as exc:
+            last_error = exc
+        if attempt + 1 < attempts:
+            import time
+            time.sleep(interval)
+    if last_error is not None:
+        raise last_error
+    raise InvalidDeviceResponseError(
+        "Không đọc được transaction mới nhất sau khi thiết bị báo delivery đã hoàn thành"
+    )
+
+
+def _persist_operator_record(
+    db_session_factory,
+    device_runtime,
+    latest,
+) -> dict[str, Any] | None:
+    setup = device_runtime.get_operator_setup()
+    if setup is None:
+        return None
+    if latest is None or latest.sale_number is None:
+        return None
+
+    gross = latest.gross_quantity
+    net = latest.net_quantity
+    if gross is None:
+        return None
+    gross = gross.quantize(Decimal("0.001"))
+    net = (net or Decimal("0")).quantize(Decimal("0.001"))
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    start_time = _parse_record_datetime(latest.start_time, now)
+    finish_time = (
+        _parse_record_datetime(latest.finish_time, now)
+        if latest.finish_time
+        else None
+    )
+    product_number = int(latest.product_number or 0)
+    raw_payload = to_primitive(latest)
+    if not isinstance(raw_payload, dict):
+        raw_payload = {
+            "sale_number": getattr(latest, "sale_number", None),
+            "product_number": getattr(latest, "product_number", None),
+            "start_time": getattr(latest, "start_time", None),
+            "finish_time": getattr(latest, "finish_time", None),
+            "gross_quantity": format(gross, "f"),
+            "net_quantity": format(net, "f"),
+        }
+
+    db: Session = db_session_factory()
+    try:
+        existing = db.scalar(
+            select(Record).where(
+                Record.operator_id == setup["operator_id"],
+                Record.sale_number == int(latest.sale_number),
+            )
+        )
+        if existing is not None:
+            if hasattr(device_runtime, "clear_operator_setup"):
+                device_runtime.clear_operator_setup()
+            return master_data_service.serialize(existing)
+
+        active_device_ids = db.scalars(
+            select(Device.id).where(Device.is_active.is_(True)).limit(2)
+        ).all()
+        device_id = active_device_ids[0] if len(active_device_ids) == 1 else None
+        record = Record(
+            operator_id=setup["operator_id"],
+            order_id=setup["order_id"],
+            device_id=device_id,
+            operator_code=setup["operator_code"],
+            operator_name=setup["operator_name"],
+            sale_number=int(latest.sale_number),
+            product_number=product_number,
+            start_time=start_time,
+            finish_time=finish_time,
+            gross_quantity=gross,
+            net_quantity=net,
+            raw_payload=raw_payload,
+            recorded_at=now,
+        )
+        db.add(record)
+
+        order = db.get(OperatorOrder, setup["order_id"])
+        if order is not None:
+            if order.available_amount is not None:
+                available = Decimal(str(order.available_amount))
+                order.available_amount = max(available - gross, Decimal("0")).quantize(Decimal("0.001"))
+            if order.total_amount is not None:
+                total = Decimal(str(order.total_amount))
+                order.total_amount = max(total - gross, Decimal("0")).quantize(Decimal("0.001"))
+            if order.available_amount is not None and Decimal(str(order.available_amount)) <= 0:
+                order.status = "COMPLETED"
+        db.commit()
+        db.refresh(record)
+        if hasattr(device_runtime, "clear_operator_setup"):
+            device_runtime.clear_operator_setup()
+        return master_data_service.serialize(record)
+    finally:
+        db.close()
 
 # Kept under the historical name; tests and handlers import ``_error``.
 _error = error_response
@@ -287,6 +445,108 @@ def create_app(
         epc = payload.epc.strip().upper()
         db: Session = app.state.db_session_factory()
         try:
+            if payload.isOperator:
+                operator = db.scalar(
+                    select(Operator).where(func.upper(func.trim(Operator.operator_code)) == epc)
+                )
+                if operator is None:
+                    raise FastAPIHTTPException(
+                        404,
+                        f"Không tìm thấy Operator có mã RFID/operator_code: {epc}",
+                    )
+                if not operator.is_active:
+                    raise FastAPIHTTPException(409, "Operator đang bị vô hiệu hóa")
+
+                order = db.scalar(
+                    select(OperatorOrder)
+                    .where(OperatorOrder.operator_id == operator.id)
+                    .order_by(OperatorOrder.id.desc())
+                )
+                if order is None:
+                    raise FastAPIHTTPException(
+                        404,
+                        f"Operator {operator.operator_code} chưa có operator_order",
+                    )
+
+                setup: dict[str, Any] = {
+                    "preset": None,
+                    "product_id": None,
+                    "product_code": None,
+                }
+                try:
+                    with device_runtime.device_session() as services:
+                        if order.preset_amount is not None:
+                            preset_result = services.delivery.set_preset(order.preset_amount, 5)
+                            setup["preset"] = to_primitive(preset_result)
+                        if order.product_id is not None:
+                            product_id_result = services.device.set_product_number(
+                                int(order.product_id),
+                            )
+                            setup["product_id"] = {
+                                "value": order.product_id,
+                                "field_value": int(order.product_id) - 1,
+                                "return_code": product_id_result.return_code,
+                                "device_status": product_id_result.device_status,
+                            }
+                        if order.product_code:
+                            product_code = order.product_code.strip()
+                            encoded = product_code.encode("utf-8")
+                            if len(encoded) > 15:
+                                raise FastAPIHTTPException(
+                                    422,
+                                    "product_code trong operator_order vượt quá 15 byte UTF-8",
+                                )
+                            product_code_result = services.device.set_field(
+                                1,
+                                encoded + b"\x00",
+                            )
+                            setup["product_code"] = {
+                                "value": product_code,
+                                "return_code": product_code_result.return_code,
+                                "device_status": product_code_result.device_status,
+                            }
+                except FastAPIHTTPException:
+                    raise
+                except (
+                    LCPConnectionError,
+                    LCPTimeoutError,
+                    DeviceNotConnectedError,
+                    DeviceAccessTimeoutError,
+                    DeviceCommandRejectedError,
+                    InvalidDeviceResponseError,
+                ):
+                    raise
+                except Exception as exc:
+                    logger.exception(
+                        "Không thể cấu hình thiết bị LCR.iQ cho Operator EPC=%s",
+                        epc,
+                    )
+                    raise FastAPIHTTPException(
+                        503,
+                        f"Không thể cấu hình thiết bị LCR.iQ: {exc}",
+                    ) from exc
+
+                device_runtime.set_operator_setup(
+                    operator.id,
+                    order.id,
+                    operator.operator_code,
+                    operator.full_name,
+                )
+
+                return {
+                    "success": True,
+                    "action": "OPERATOR_SETUP",
+                    "device": {
+                        "deviceId": payload.deviceId,
+                        "reader": payload.reader,
+                        "antenna": payload.antenna,
+                        "rssi": payload.rssi,
+                    },
+                    "operator": master_data_service.serialize(operator),
+                    "operator_order": master_data_service.serialize(order),
+                    "setup": setup,
+                }
+
             driver = db.scalar(
                 select(Driver).where(func.upper(func.trim(Driver.driver_code)) == epc)
             )
@@ -388,9 +648,35 @@ def create_app(
     @router.get("/api/v1/device/snapshot", include_in_schema=False)
     def get_dashboard_snapshot() -> dict[str, Any]:
         """Read all dashboard data in one request-scoped LCP session."""
-        with device_runtime.device_session() as services:
-            snapshot = device_runtime.collect_dashboard_snapshot(services)
-            device_runtime._publish_snapshot(snapshot)
+        try:
+            with device_runtime.device_session() as services:
+                snapshot = device_runtime.collect_dashboard_snapshot(services)
+                device_runtime._publish_snapshot(snapshot)
+        except (
+            PendingRequestError,
+            DeviceBusyError,
+            CommandOutcomeUnknownError,
+            LCPTimeoutError,
+        ) as exc:
+            return {
+                "success": True,
+                "data": {
+                    "device": {},
+                    "status": {
+                        "connection_state": "BUSY",
+                        "machine_status": {},
+                        "operational_state": None,
+                        "data_quality": "PARTIAL",
+                        "stale": True,
+                    },
+                    "measurements": {},
+                    "delivery": {"delivery_status": {}, "latest_transaction": None},
+                },
+                "meta": {
+                    "timestamp": datetime.now(timezone(timedelta(hours=7))).isoformat(),
+                    "warnings": [{"code": "DEVICE_PENDING_REQUEST", "message": str(exc)}],
+                },
+            }
         source_measurements = snapshot.get("measurements") or {}
 
         def measurement(value):
@@ -561,6 +847,47 @@ def create_app(
             "session_closed": True,
         }}
 
+    @router.post("/api/v1/device/product-id", tags=["Device Control"], dependencies=[Depends(require_roles("ADMIN"))])
+    @router.post("/api/device/product-id", include_in_schema=False, dependencies=[Depends(require_roles("ADMIN"))])
+    def set_product_id(payload: ProductIdRequest) -> dict[str, Any]:
+        """Set LCP Field 0 (ProductNumber_DL): product_id 1..16 -> Field 0..15."""
+        with device_runtime.device_session() as services:
+            result = services.device.set_product_number(payload.product_id)
+        return {
+            "success": True,
+            "field_number": 0,
+            "field_name": "ProductNumber_DL",
+            "product_id": payload.product_id,
+            "field_value": payload.product_id - 1,
+            "return_code": result.return_code,
+            "device_status": result.device_status,
+        }
+
+    @router.post("/api/v1/device/product-code", tags=["Device Control"], dependencies=[Depends(require_roles("ADMIN"))])
+    @router.post("/api/device/product-code", include_in_schema=False, dependencies=[Depends(require_roles("ADMIN"))])
+    def set_product_code(payload: ProductCodeRequest) -> dict[str, Any]:
+        """Set LCP Field 1 (ProductCode_DL) bằng message 0x21.
+
+        Field 1 là TEXT/ASCIIZ theo Revision L. Giá trị được gửi bằng UTF-8
+        kèm byte NUL kết thúc.
+        """
+        value = payload.product_code.encode("utf-8")
+        if len(value) > 15:
+            raise FastAPIHTTPException(
+                422,
+                "Product code phải không vượt quá 15 byte UTF-8",
+            )
+        with device_runtime.device_session() as services:
+            result = services.device.set_field(1, value + b"\x00")
+        return {
+            "success": True,
+            "field_number": 1,
+            "field_name": "ProductCode_DL",
+            "product_code": payload.product_code,
+            "return_code": result.return_code,
+            "device_status": result.device_status,
+        }
+
     @router.post("/api/delivery/preset", tags=["Device Control"], dependencies=[Depends(require_roles("ADMIN"))])
     def set_delivery_preset(payload: PresetRequest) -> Any:
         try:
@@ -607,10 +934,35 @@ def create_app(
     def end_delivery() -> dict[str, Any]:
         with device_runtime.device_session() as services:
             result = services.delivery.end_delivery()
+            operator_record = None
+            record_error = None
+            if getattr(result, "state", None) == "COMPLETED":
+                try:
+                    latest = _read_completed_latest_details(services)
+                    operator_record = _persist_operator_record(
+                        app.state.db_session_factory,
+                        device_runtime,
+                        latest,
+                    )
+                    if operator_record is None:
+                        record_error = "Không có Operator setup hoặc transaction mới nhất để lưu Record"
+                    else:
+                        logger.info(
+                            "Đã lưu Record sale_number=%s operator_id=%s",
+                            operator_record.get("sale_number"),
+                            operator_record.get("operator_id"),
+                        )
+                except Exception as exc:
+                    logger.exception("End hoàn thành nhưng không lưu được transaction/operator record")
+                    record_error = f"{type(exc).__name__}: {exc}"
         if getattr(result, "state", None) == "UNKNOWN":
             device_runtime.mark_command_outcome_unknown(getattr(result, "message", "End command outcome UNKNOWN"))
         body = to_primitive(result)
         body["delivery_state"] = "ENDED" if body["state"] == "COMPLETED" else body["state"]
+        if operator_record is not None:
+            body["operator_record"] = operator_record
+        if record_error is not None:
+            body["record_error"] = record_error
         return body
 
     app.include_router(public_router)

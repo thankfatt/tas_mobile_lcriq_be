@@ -8,7 +8,7 @@ import pytest
 from api.config import ApiSettings
 from api.runtime import DeviceRuntime
 from services.device_service import DeviceService
-from services.exceptions import InvalidDeviceResponseError
+from services.exceptions import DeviceCommandRejectedError, InvalidDeviceResponseError
 
 
 class InMemoryLCPClient:
@@ -128,3 +128,53 @@ def test_device_runtime_snapshot_uses_correct_field_39_scaling(list_value, expec
 def test_unknown_field_39_value_is_not_used_as_decimal_exponent():
     with pytest.raises(InvalidDeviceResponseError, match="List 14 value không xác định"):
         make_device(3).get_measurements()
+
+
+def test_dashboard_treats_rc_38_machine_status_as_warning():
+    client = InMemoryLCPClient(0)
+    device = make_device(0, client)
+
+    def rejected():
+        raise DeviceCommandRejectedError(
+            0x23,
+            38,
+            "Get Machine Status thất bại: Return Code 38 (0x26)",
+        )
+
+    device.get_machine_status = rejected
+    services = SimpleNamespace(
+        client=client,
+        device=device,
+        transactions=SimpleNamespace(
+            get_last_delivery_details=lambda: None,
+        ),
+    )
+
+    snapshot = DeviceRuntime(ApiSettings()).collect_dashboard_snapshot(services)
+
+    assert snapshot["machine_status"] is None
+    assert any(
+        warning["code"] == "MACHINE_STATUS_UNAVAILABLE"
+        for warning in snapshot["warnings"]
+    )
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected"),
+    [
+        (b"\x00\x00", (0, 0)),
+        (b"\x00\x01\x02", (1, 2)),
+        (b"\x00\x00\x01\x02", (1, 2)),
+    ],
+)
+def test_get_version_accepts_supported_short_and_full_responses(payload, expected):
+    client = InMemoryLCPClient(0)
+
+    def send_version(request):
+        assert request == b"\x26"
+        return SimpleNamespace(payload=payload, return_code=0)
+
+    client.send_command = send_version
+    version = make_device(0, client).get_version()
+
+    assert (version.major, version.minor) == expected

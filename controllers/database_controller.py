@@ -13,11 +13,23 @@ from sqlalchemy.orm import Session
 from api.serialization import to_primitive
 from security.jwt import AuthUser, get_current_user, hash_password, require_roles
 from database.connection import database_health_check
-from entities import Device, Driver, DriverHistory, MeasurementNote, MeasurementSession, MeasurementSnapshot, User, Vehicle
+from entities import (
+    Device,
+    Driver,
+    DriverHistory,
+    MeasurementNote,
+    MeasurementSession,
+    MeasurementSnapshot,
+    Operator,
+    OperatorOrder,
+    User,
+    Vehicle,
+)
 from repositories.measurement_repository import claim_capture, get_snapshot
 from schemas.entities import (
     DeviceCreate, DeviceUpdate, DriverCreate, DriverUpdate, NoteCreate, RegistrationCreate, SessionCreate,
     SessionPlanUpdate, StatusUpdate, UserCreate, UserUpdate, VehicleCreate, VehicleUpdate,
+    OperatorCreate, OperatorOrderCreate, OperatorOrderUpdate, OperatorUpdate,
 )
 from api.errors import error_response
 from services.measurement_session_service import DEVICE_STEPS, measurement_session_service
@@ -135,6 +147,8 @@ _register_master("users", User, UserCreate, UserUpdate, user=True)
 _register_master("drivers", Driver, DriverCreate, DriverUpdate)
 _register_master("vehicles", Vehicle, VehicleCreate, VehicleUpdate)
 _register_master("devices", Device, DeviceCreate, DeviceUpdate)
+_register_master("operators", Operator, OperatorCreate, OperatorUpdate)
+_register_master("operator-orders", OperatorOrder, OperatorOrderCreate, OperatorOrderUpdate)
 
 
 @router.get("/rfid/drivers/status", tags=["RFID"], summary="Tài xế đang trong kho")

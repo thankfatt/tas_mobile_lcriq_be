@@ -1,17 +1,18 @@
 """HTTP-level checks for master-data PATCH validation, error codes and preset errors."""
 
 from contextlib import contextmanager
+from decimal import Decimal
 from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 
-from api.app import create_app
+from api.app import create_app, _persist_operator_record
 from api.config import ApiSettings
 from database.base import Base
-from entities import Device, Driver, User
+from entities import Device, Driver, Operator, OperatorOrder, Record, User
 from security.jwt import create_access_token, hash_password
 from services.coordinator import DeviceOperationCoordinator
 from services.delivery_service import DeliveryService
@@ -38,19 +39,40 @@ class FakeDeviceService:
     def get_volume_decimals(self):
         return 2
 
+    def set_product_number(self, product_id):
+        self.product_id = product_id
+        return SimpleNamespace(
+            raw=bytes((product_id - 1,)),
+            return_code=0,
+            device_status=0,
+        )
+
 
 class PresetRuntime:
     def __init__(self):
         self.settings = ApiSettings(jwt_secret_key="test-secret-for-patch-and-error-tests")
         self.client = FakeClient()
-        self.delivery = DeliveryService(self.client, FakeDeviceService(), DeviceOperationCoordinator())
+        self.device = FakeDeviceService()
+        self.delivery = DeliveryService(self.client, self.device, DeviceOperationCoordinator())
+        self.operator_setup = None
 
     @contextmanager
     def device_session(self):
-        yield SimpleNamespace(delivery=self.delivery, client=self.client)
+        yield SimpleNamespace(delivery=self.delivery, device=self.device, client=self.client)
 
     def mark_command_outcome_unknown(self, _message): pass
     def get_status(self): return {"connection_state": "DISCONNECTED"}
+    def set_operator_setup(self, operator_id, order_id, operator_code, operator_name):
+        self.operator_setup = {
+            "operator_id": operator_id,
+            "order_id": order_id,
+            "operator_code": operator_code,
+            "operator_name": operator_name,
+        }
+    def get_operator_setup(self):
+        return dict(self.operator_setup) if self.operator_setup else None
+    def clear_operator_setup(self):
+        self.operator_setup = None
     def startup(self): pass
     def shutdown(self): pass
 
@@ -70,9 +92,22 @@ def api(tmp_path):
         Device(device_code="DEV1", device_name="Test", host="127.0.0.1", port=10000, to_node=250, from_node=254),
     ])
     db.commit()
-    ids = SimpleNamespace(admin=admin.id, operator=operator.id)
+    db.add(Operator(operator_code="OP1", full_name="Operator One", is_active=True))
+    db.flush()
+    operator_model = db.scalar(select(Operator).where(Operator.operator_code == "OP1"))
+    db.add(OperatorOrder(
+        order_code="ORDER1",
+        operator_id=operator_model.id,
+        product_id=16,
+        available_amount=Decimal("100.000"),
+        total_amount=Decimal("200.000"),
+        status="PENDING",
+    ))
+    db.commit()
+    ids = SimpleNamespace(admin=admin.id, operator=operator.id, operator_card=operator_model.id)
     db.close()
     runtime = PresetRuntime()
+    runtime.db_session_factory = factory
     app = create_app(runtime=runtime, settings=runtime.settings, db_engine=engine, db_session_factory=factory)
     token, _ = create_access_token(ids.admin, runtime.settings)
     with TestClient(app) as client:
@@ -132,6 +167,95 @@ def test_rfid_scan_returns_404_for_unknown_epc(api):
     client, _, _ = api
     response = client.post("/api/rfid/scan", json={"epc": "UNKNOWN", "timestamp": "2026-12-19T10:00:00"})
     assert response.status_code == 404
+
+
+def test_rfid_scan_operator_returns_404_for_unknown_operator(api):
+    client, _, _ = api
+    response = client.post("/api/rfid/scan", json={
+        "epc": "OP-UNKNOWN",
+        "isOperator": True,
+        "timestamp": "2026-12-19T10:00:00",
+    })
+    assert response.status_code == 404
+
+
+def test_rfid_scan_accepts_legacy_is_operator_string(api):
+    client, _, _ = api
+    response = client.post("/api/rfid/scan", json={
+        "epc": "UNKNOWN",
+        "isOperator": "1",
+        "timestamp": "2026-12-19T10:00:00",
+    })
+    assert response.status_code == 404
+
+
+def test_rfid_scan_ignores_test_and_other_app_metadata(api):
+    client, _, _ = api
+    response = client.post("/api/rfid/scan", json={
+        "epc": "UNKNOWN",
+        "isOperator": False,
+        "rssi": -52,
+        "antenna": 1,
+        "timestamp": "2026-12-23T09:00:00.000",
+        "deviceId": "android-rfid-01",
+        "reader": "RFD4031",
+        "test": True,
+        "count": 1,
+    })
+    assert response.status_code == 404
+
+
+def test_rfid_scan_operator_applies_product_id_minus_one(api):
+    client, _, runtime = api
+    response = client.post("/api/rfid/scan", json={
+        "epc": "OP1",
+        "isOperator": True,
+        "timestamp": "2026-12-23T09:00:00",
+    })
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["action"] == "OPERATOR_SETUP"
+    assert body["operator_order"]["product_id"] == 16
+    assert body["setup"]["product_id"]["value"] == 16
+    assert body["setup"]["product_id"]["field_value"] == 15
+    assert runtime.device.product_id == 16
+
+
+def test_persist_operator_record_deducts_order_amounts(api):
+    client, _, runtime = api
+    scan = client.post("/api/rfid/scan", json={
+        "epc": "OP1",
+        "isOperator": True,
+        "timestamp": "2026-12-23T09:00:00",
+    })
+    assert scan.status_code == 200
+
+    latest = SimpleNamespace(
+        sale_number=123,
+        product_number=15,
+        start_time="2026-12-23 09:00:00",
+        finish_time="2026-12-23 09:10:00",
+        gross_quantity=Decimal("25.125"),
+        net_quantity=Decimal("24.900"),
+    )
+    result = _persist_operator_record(
+        runtime.db_session_factory,
+        runtime,
+        latest,
+    )
+
+    assert result["sale_number"] == 123
+    db = runtime.db_session_factory()
+    try:
+        order = db.scalar(select(OperatorOrder).where(OperatorOrder.order_code == "ORDER1"))
+        assert Decimal(str(order.available_amount)) == Decimal("74.875")
+        assert Decimal(str(order.total_amount)) == Decimal("174.875")
+        record = db.scalar(select(Record).where(Record.sale_number == 123))
+        assert record is not None
+        assert Decimal(str(record.gross_quantity)) == Decimal("25.125")
+    finally:
+        db.close()
 
 
 def test_patch_applies_create_rules_and_rejects_unknown_or_null_fields(api):

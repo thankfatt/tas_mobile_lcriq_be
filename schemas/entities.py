@@ -1,6 +1,6 @@
 from decimal import Decimal
 from datetime import datetime
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from typing import ClassVar, Literal
 
 
@@ -96,14 +96,77 @@ class DeviceUpdate(_PartialUpdate):
     is_active: bool | None = None
 
 
-class RfidScanPayload(BaseModel):
+class OperatorCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    operator_code: str = Field(min_length=1, max_length=64)
+    full_name: str = Field(min_length=1, max_length=200)
+    phone: str | None = Field(default=None, max_length=40)
+    department: str | None = Field(default=None, max_length=100)
+    company_name: str | None = Field(default=None, max_length=200)
+    driver_id: int | None = Field(default=None, ge=1)
+
+
+class OperatorUpdate(_PartialUpdate):
+    not_null_fields = ("operator_code", "full_name", "is_active")
+    operator_code: str | None = Field(default=None, min_length=1, max_length=64)
+    full_name: str | None = Field(default=None, min_length=1, max_length=200)
+    phone: str | None = Field(default=None, max_length=40)
+    department: str | None = Field(default=None, max_length=100)
+    company_name: str | None = Field(default=None, max_length=200)
+    driver_id: int | None = Field(default=None, ge=1)
+    is_active: bool | None = None
+
+
+class OperatorOrderCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    order_code: str = Field(min_length=1, max_length=100)
+    operator_id: int = Field(ge=1)
+    product_code: str | None = Field(default=None, max_length=64)
+    product_id: int | None = Field(default=None, ge=1, le=16)
+    preset_amount: Decimal | None = Field(default=None, ge=0, max_digits=18, decimal_places=6)
+    total_amount: Decimal | None = Field(default=None, ge=0, max_digits=18, decimal_places=6)
+    available_amount: Decimal | None = Field(default=None, ge=0, max_digits=18, decimal_places=6)
+    currency: str | None = Field(default=None, max_length=10)
+    status: str = Field(default="PENDING", min_length=1, max_length=20)
+
+
+class OperatorOrderUpdate(_PartialUpdate):
+    not_null_fields = ("order_code", "operator_id", "status")
+    order_code: str | None = Field(default=None, min_length=1, max_length=100)
+    operator_id: int | None = Field(default=None, ge=1)
+    product_code: str | None = Field(default=None, max_length=64)
+    product_id: int | None = Field(default=None, ge=1, le=16)
+    preset_amount: Decimal | None = Field(default=None, ge=0, max_digits=18, decimal_places=6)
+    total_amount: Decimal | None = Field(default=None, ge=0, max_digits=18, decimal_places=6)
+    available_amount: Decimal | None = Field(default=None, ge=0, max_digits=18, decimal_places=6)
+    currency: str | None = Field(default=None, max_length=10)
+    status: str | None = Field(default=None, min_length=1, max_length=20)
+
+
+class RfidScanPayload(BaseModel):
+    model_config = ConfigDict(extra="ignore")
     epc: str = Field(min_length=1, max_length=64)
+    isOperator: bool = False
     rssi: int | None = None
     antenna: int | None = None
     timestamp: datetime | None = None
     deviceId: str | None = Field(default=None, max_length=64)
     reader: str | None = Field(default=None, max_length=128)
+
+    @field_validator("isOperator", mode="before")
+    @classmethod
+    def parse_is_operator(cls, value):
+        if value is None or value == "":
+            return False
+        if isinstance(value, str):
+            normalized = value.strip().lower()
+            if normalized in {"1", "true", "yes"}:
+                return True
+            if normalized in {"0", "false", "no"}:
+                return False
+        if isinstance(value, bool):
+            return value
+        raise ValueError("isOperator phải là boolean hoặc chuỗi 0/1/true/false")
 
 
 class StatusUpdate(BaseModel):

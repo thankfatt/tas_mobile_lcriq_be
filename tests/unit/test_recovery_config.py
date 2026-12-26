@@ -13,6 +13,8 @@ def test_device_configuration_defaults_match_official_test_target():
     assert settings.to_node == 250
     assert settings.from_node == 254
     assert settings.api_host == "127.0.0.1"
+    assert settings.connect_timeout == 5.0
+    assert settings.read_timeout == 10.0
     assert settings.api_port == 5001
 
 

@@ -13,6 +13,7 @@ from .constants import (
     FIELD_FLOW_RATE,
     FIELD_GROSS_QUANTITY,
     FIELD_NET_QUANTITY,
+    FIELD_PRODUCT_NUMBER,
     FIELD_TEMPERATURE,
     MSG_GET_DELIVERY_STATUS,
     MSG_GET_EXTENDED_FIELD,
@@ -21,6 +22,8 @@ from .constants import (
     MSG_GET_PRODUCT_ID,
     MSG_GET_SECURITY_LEVEL,
     MSG_GET_VERSION,
+    MSG_SET_FIELD_DATA,
+    MSG_SET_EXTENDED_FIELD,
 )
 from .coordinator import DeviceOperationCoordinator
 from .exceptions import DeviceCommandRejectedError, InvalidDeviceResponseError
@@ -68,10 +71,14 @@ class DeviceService(BaseDeviceService):
             self.ensure_connected()
             response = self.client.send_command(bytes((MSG_GET_VERSION,)))
             self.require_success(response, MSG_GET_VERSION, "Get Version Number")
-            if len(response.payload) != 4:
+            if len(response.payload) < 2:
                 raise InvalidDeviceResponseError(
-                    f"Get Version Number response phải dài 4 byte, nhận {len(response.payload)}"
+                    f"Get Version Number response quá ngắn, nhận {len(response.payload)} byte"
                 )
+            if len(response.payload) == 2:
+                return DeviceVersion(major=response.payload[0], minor=response.payload[1])
+            if len(response.payload) == 3:
+                return DeviceVersion(major=response.payload[1], minor=response.payload[2])
             return DeviceVersion(major=response.payload[2], minor=response.payload[3])
 
     def get_security_level(self) -> int:
@@ -130,6 +137,67 @@ class DeviceService(BaseDeviceService):
             raise ValueError("field_number phải nằm trong khoảng 0..65535")
         with self.coordinator.operation(f"get_extended_field_{field_number}"):
             return self._get_field_locked(field_number, extended=True)
+
+    def set_field(self, field_number: int, value: bytes) -> FieldValue:
+        """Ghi Field bằng LCP message 0x21 (Set Field Data)."""
+        if not 0 <= field_number <= 255:
+            raise ValueError("field_number của Set Field Data phải nằm trong 0..255")
+        if not isinstance(value, bytes):
+            raise TypeError("value phải là bytes")
+        with self.coordinator.operation(f"set_field_{field_number}"):
+            self.ensure_connected()
+            request = bytes((MSG_SET_FIELD_DATA, field_number)) + value
+            response = self.client.send_command(request)
+            self.require_success(
+                response,
+                MSG_SET_FIELD_DATA,
+                f"Set Field {field_number}",
+            )
+            if len(response.payload) < 2:
+                raise InvalidDeviceResponseError("Set Field response thiếu Return Code/Device Status")
+            return FieldValue(
+                field_number=field_number,
+                raw=value,
+                return_code=response.payload[0],
+                device_status=response.payload[1],
+            )
+
+    def set_product_number(self, product_id: int) -> FieldValue:
+        """Chọn Product Number: table lưu 1..16, LCR.iQ Field 0 nhận 0..15."""
+        if isinstance(product_id, bool) or not isinstance(product_id, int):
+            raise ValueError("product_id phải là số nguyên")
+        if not 1 <= product_id <= 16:
+            raise ValueError("product_id phải nằm trong khoảng 1..16")
+        field_value = product_id - 1
+        # Đối xứng với lcp_console: LCP data là [0x21, 0x00, xx],
+        # trong đó xx = product_id - 1.
+        return self.set_field(FIELD_PRODUCT_NUMBER, bytes((field_value,)))
+
+    def set_extended_field(self, field_number: int, value: bytes) -> FieldValue:
+        """Ghi Extended Field bằng LCP message 0x41."""
+        if not 0 <= field_number <= 65535:
+            raise ValueError("field_number phải nằm trong khoảng 0..65535")
+        if not isinstance(value, bytes):
+            raise TypeError("value phải là bytes")
+        with self.coordinator.operation(f"set_extended_field_{field_number}"):
+            self.ensure_connected()
+            request = bytes((MSG_SET_EXTENDED_FIELD,)) + struct.pack(">H", field_number) + value
+            response = self.client.send_command(request)
+            self.require_success(
+                response,
+                MSG_SET_EXTENDED_FIELD,
+                f"Set Extended Field {field_number}",
+            )
+            if len(response.payload) < 2:
+                raise InvalidDeviceResponseError(
+                    "Set Extended Field response thiếu Return Code/Device Status"
+                )
+            return FieldValue(
+                field_number=field_number,
+                raw=value,
+                return_code=response.payload[0],
+                device_status=response.payload[1],
+            )
 
     def _get_field_locked(self, field_number: int, *, extended: bool) -> FieldValue:
         self.ensure_connected()

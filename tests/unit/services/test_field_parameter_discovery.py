@@ -1,4 +1,5 @@
 from types import SimpleNamespace
+import pytest
 
 from services.device_service import DeviceService
 
@@ -37,3 +38,33 @@ def test_discovers_field_parameters_without_fixed_field_count():
         b"\x7a\x01\x00", b"\x7a\x01\x01",
         b"\x7a\x02\x00", b"\x7a\x02\x01",
     ]
+
+
+class SetFieldFakeClient:
+    is_connected = True
+
+    def __init__(self):
+        self.requests = []
+
+    def send_command(self, request: bytes):
+        self.requests.append(request)
+        return SimpleNamespace(payload=b"\x00\x00", return_code=0)
+
+
+@pytest.mark.parametrize(("product_id", "field_value"), [(1, 0), (16, 15)])
+def test_set_product_number_sends_one_based_id_minus_one(product_id, field_value):
+    client = SetFieldFakeClient()
+    service = DeviceService(client)
+
+    result = service.set_product_number(product_id)
+
+    assert client.requests == [bytes((0x21, 0, field_value))]
+    assert result.raw == bytes((field_value,))
+
+
+@pytest.mark.parametrize("product_id", [0, 17, -1])
+def test_set_product_number_rejects_out_of_range_product_id(product_id):
+    service = DeviceService(SetFieldFakeClient())
+
+    with pytest.raises(ValueError, match="1\\.\\.16"):
+        service.set_product_number(product_id)

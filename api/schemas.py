@@ -24,6 +24,14 @@ class PresetRequest(ApiModel):
         return value
 
 
+class ProductCodeRequest(ApiModel):
+    product_code: Annotated[str, Field(min_length=1, max_length=15)]
+
+
+class ProductIdRequest(ApiModel):
+    product_id: Annotated[int, Field(ge=1, le=16)]
+
+
 class StartDeliveryRequest(ApiModel):
     # preset_volume giữ tương thích với request body cũ của lcp_reader.py.
     preset_value: Annotated[Decimal | None, Field(default=None, gt=0, max_digits=12, decimal_places=4)] = None

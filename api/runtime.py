@@ -8,9 +8,13 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any, Iterator
 
-from lcp.exceptions import CommandNotSupportedError
+from lcp.exceptions import CommandNotSupportedError, CommandOutcomeUnknownError
 from lcp.client import LCPClient
-from services.exceptions import DeviceAccessTimeoutError
+from services.exceptions import (
+    DeviceAccessTimeoutError,
+    DeviceCommandRejectedError,
+    InvalidDeviceResponseError,
+)
 from services.constants import DEL_CODE_GROSS_PRESET, DEL_CODE_NET_PRESET
 from services.delivery_details_service import DeliveryDetailsService
 from services.integration import LCRIntegrationServices
@@ -36,6 +40,8 @@ class DeviceRuntime:
 
     def __init__(self, settings: ApiSettings) -> None:
         self.settings = settings
+        self._operator_setup_lock = threading.Lock()
+        self._operator_setup: dict[str, Any] | None = None
         self._device_access_lock = threading.Lock()
         self._state_lock = threading.RLock()
         self._state: dict[str, Any] = {
@@ -63,6 +69,23 @@ class DeviceRuntime:
 
     def shutdown(self) -> None:
         """No persistent connection or worker exists to stop."""
+
+    def set_operator_setup(self, operator_id: int, order_id: int, operator_code: str, operator_name: str) -> None:
+        with self._operator_setup_lock:
+            self._operator_setup = {
+                "operator_id": operator_id,
+                "order_id": order_id,
+                "operator_code": operator_code,
+                "operator_name": operator_name,
+            }
+
+    def get_operator_setup(self) -> dict[str, Any] | None:
+        with self._operator_setup_lock:
+            return dict(self._operator_setup) if self._operator_setup else None
+
+    def clear_operator_setup(self) -> None:
+        with self._operator_setup_lock:
+            self._operator_setup = None
 
     @contextmanager
     def device_session(self) -> Iterator[LCRIntegrationServices]:
@@ -122,9 +145,16 @@ class DeviceRuntime:
         return self.refresh_snapshot_once()
 
     def refresh_snapshot_once(self) -> dict[str, Any]:
-        with self.device_session() as services:
-            snapshot = self.collect_dashboard_snapshot(services)
-            self._publish_snapshot(snapshot)
+        try:
+            with self.device_session() as services:
+                snapshot = self.collect_dashboard_snapshot(services)
+                self._publish_snapshot(snapshot)
+        except CommandOutcomeUnknownError as exc:
+            self.mark_command_outcome_unknown(str(exc))
+            result = self.get_status()
+            result["session_closed"] = True
+            result["timeout"] = True
+            return result
         result = self.get_status()
         result["session_closed"] = True
         return result
@@ -132,12 +162,25 @@ class DeviceRuntime:
     def collect_dashboard_snapshot(self, services: LCRIntegrationServices) -> dict[str, Any]:
         """Read dashboard data using the caller's already-open session."""
         diagnostic_start = services.client.exchange_sequence
-        identity = services.device.get_product_identity()
-        version = services.device.get_version()
+        identity = None
+        identity_warning = None
+        try:
+            identity = services.device.get_product_identity()
+        except Exception as exc:
+            identity = None
+            identity_warning = str(exc)
+        version = None
+        try:
+            version = services.device.get_version()
+        except (DeviceCommandRejectedError, InvalidDeviceResponseError) as exc:
+            version = None
+            version_warning = str(exc)
+        else:
+            version_warning = None
         try:
             machine_status = services.device.get_machine_status()
             machine_status_warning = None
-        except CommandNotSupportedError as exc:
+        except (CommandNotSupportedError, DeviceCommandRejectedError) as exc:
             machine_status = None
             machine_status_warning = str(exc)
         measurements = services.device.get_measurements()
@@ -193,7 +236,20 @@ class DeviceRuntime:
                 "message": "Không đọc được thông tin transaction gần nhất từ thiết bị.",
             })
         if machine_status_warning:
-            warnings.append({"code": "MACHINE_STATUS_UNSUPPORTED", "message": machine_status_warning})
+            warnings.append({
+                "code": "MACHINE_STATUS_UNAVAILABLE",
+                "message": machine_status_warning,
+            })
+        if identity_warning:
+            warnings.append({
+                "code": "DEVICE_IDENTITY_UNAVAILABLE",
+                "message": identity_warning,
+            })
+        if version_warning:
+            warnings.append({
+                "code": "FIRMWARE_VERSION_UNAVAILABLE",
+                "message": version_warning,
+            })
         return {
             "identity": identity,
             "firmware": version,

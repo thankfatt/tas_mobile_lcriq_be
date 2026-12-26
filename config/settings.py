@@ -20,8 +20,8 @@ class ApiSettings:
     device_port: int = 10000
     to_node: int = 250
     from_node: int = 254
-    connect_timeout: float = 3.0
-    read_timeout: float = 2.0
+    connect_timeout: float = 5.0
+    read_timeout: float = 10.0
     device_access_timeout_seconds: float = 10.0
     api_host: str = "127.0.0.1"
     api_port: int = 5001
@@ -51,8 +51,8 @@ class ApiSettings:
             device_port=int(os.getenv("LCR_PORT", "10000")),
             to_node=int(os.getenv("LCR_TO_NODE", "250")),
             from_node=int(os.getenv("LCR_FROM_NODE", "254")),
-            connect_timeout=float(os.getenv("LCR_CONNECT_TIMEOUT", "3.0")),
-            read_timeout=float(os.getenv("LCR_READ_TIMEOUT", "2.0")),
+            connect_timeout=float(os.getenv("LCR_CONNECT_TIMEOUT", "5.0")),
+            read_timeout=float(os.getenv("LCR_READ_TIMEOUT", "10.0")),
             device_access_timeout_seconds=float(os.getenv("LCR_DEVICE_ACCESS_TIMEOUT_SECONDS", "10.0")),
             api_host=os.getenv("API_HOST", "127.0.0.1"),
             api_port=int(os.getenv("API_PORT", "5001")),
